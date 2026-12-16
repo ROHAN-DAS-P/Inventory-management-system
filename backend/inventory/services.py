@@ -110,7 +110,13 @@ def _assert_same_tenant(company, data: MovementInput):
 
 
 def _lock_levels(company, product, warehouses):
-    """get_or_create + SELECT FOR UPDATE, always in warehouse-id order to avoid deadlocks."""
+    """get_or_create + SELECT FOR UPDATE, always in warehouse-id order to avoid deadlocks.
+
+    Concurrent first receipts into an empty (product, warehouse) slot are safe: the
+    unique constraint makes the losing INSERT wait for the winner's commit and raise
+    IntegrityError, which get_or_create catches (inside a savepoint) before re-reading
+    the now-committed row. Covered by tests/test_concurrency.py on Postgres.
+    """
     levels = {}
     for wh in sorted(warehouses, key=lambda w: w.pk):
         StockLevel.objects.get_or_create(company=company, product=product, warehouse=wh)

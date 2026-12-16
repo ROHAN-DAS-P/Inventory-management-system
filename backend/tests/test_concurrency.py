@@ -62,3 +62,44 @@ def test_concurrent_sales_cannot_oversell():
     level = StockLevel.objects.get(product=tenant["product"], warehouse=tenant["wh1"])
     assert level.quantity == 0
     assert StockMovement.objects.filter(movement_type="SALE_OUT").count() == 1
+
+
+def test_concurrent_first_receipts_create_one_level_and_all_succeed():
+    """No StockLevel row exists yet; simultaneous receipts must not collide on creating it."""
+    tenant = make_tenant("FirstIn", "f")
+    workers = 8
+    barrier = threading.Barrier(workers)
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+
+    def receive():
+        try:
+            barrier.wait()
+            services.record_movement(
+                company=tenant["company"],
+                user=tenant["users"][Role.ADMIN],
+                data=services.MovementInput(
+                    movement_type=MovementType.PURCHASE_IN,
+                    product=tenant["product"],
+                    quantity=Decimal("1"),
+                    to_warehouse=tenant["wh1"],
+                    unit_cost=Decimal("10"),
+                ),
+            )
+        except BaseException as exc:  # noqa: BLE001 - collect anything for the assertion
+            with lock:
+                errors.append(exc)
+        finally:
+            connections.close_all()
+
+    threads = [threading.Thread(target=receive) for _ in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    levels = StockLevel.objects.filter(product=tenant["product"], warehouse=tenant["wh1"])
+    assert levels.count() == 1
+    assert levels.get().quantity == workers
+    assert levels.get().avg_cost == Decimal("10.0000")
