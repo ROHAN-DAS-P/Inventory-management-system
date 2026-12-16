@@ -1,0 +1,173 @@
+from rest_framework import serializers
+
+from core.fields import TenantPrimaryKeyRelatedField
+
+from .models import Category, Product, StockLevel, StockMovement, Supplier, Warehouse
+
+
+class TenantUniqueMixin:
+    """Per-tenant uniqueness check (company isn't a serializer field, so DRF can't do it)."""
+
+    tenant_unique_fields: tuple[str, ...] = ()
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        company = self.context["request"].user.company
+        model = self.Meta.model
+        for field in self.tenant_unique_fields:
+            if field not in attrs:
+                continue
+            qs = model.objects.for_company(company).filter(**{f"{field}__iexact": attrs[field]})
+            if self.instance is not None:
+                qs = qs.exclude(pk=self.instance.pk)
+            if qs.exists():
+                raise serializers.ValidationError({field: [f"This {field} is already in use."]})
+        return attrs
+
+
+class CategorySerializer(TenantUniqueMixin, serializers.ModelSerializer):
+    tenant_unique_fields = ("name",)
+
+    class Meta:
+        model = Category
+        fields = ["id", "name", "created_at"]
+        read_only_fields = ["id", "created_at"]
+
+
+class ProductSerializer(TenantUniqueMixin, serializers.ModelSerializer):
+    tenant_unique_fields = ("sku",)
+    category = TenantPrimaryKeyRelatedField(
+        queryset=Category.objects.all(), allow_null=True, required=False
+    )
+    category_name = serializers.CharField(source="category.name", read_only=True, default=None)
+    total_quantity = serializers.DecimalField(
+        max_digits=18, decimal_places=4, read_only=True, default=None
+    )
+    is_low_stock = serializers.BooleanField(read_only=True, default=None)
+
+    class Meta:
+        model = Product
+        fields = [
+            "id",
+            "sku",
+            "name",
+            "category",
+            "category_name",
+            "unit",
+            "cost_price",
+            "selling_price",
+            "reorder_level",
+            "barcode",
+            "is_active",
+            "total_quantity",
+            "is_low_stock",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_sku(self, value):
+        return value.strip().upper()
+
+
+class WarehouseSerializer(TenantUniqueMixin, serializers.ModelSerializer):
+    tenant_unique_fields = ("code",)
+
+    class Meta:
+        model = Warehouse
+        fields = ["id", "name", "code", "address", "is_active", "created_at"]
+        read_only_fields = ["id", "created_at"]
+
+    def validate_code(self, value):
+        return value.strip().upper()
+
+
+class SupplierSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Supplier
+        fields = ["id", "name", "email", "phone", "address", "created_at"]
+        read_only_fields = ["id", "created_at"]
+
+
+class StockLevelSerializer(serializers.ModelSerializer):
+    product_sku = serializers.CharField(source="product.sku", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_unit = serializers.CharField(source="product.unit", read_only=True)
+    reorder_level = serializers.DecimalField(
+        source="product.reorder_level", max_digits=14, decimal_places=4, read_only=True
+    )
+    warehouse_code = serializers.CharField(source="warehouse.code", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    value = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = StockLevel
+        fields = [
+            "id",
+            "product",
+            "product_sku",
+            "product_name",
+            "product_unit",
+            "reorder_level",
+            "warehouse",
+            "warehouse_code",
+            "warehouse_name",
+            "quantity",
+            "avg_cost",
+            "value",
+            "updated_at",
+        ]
+
+
+class StockMovementSerializer(serializers.ModelSerializer):
+    product = TenantPrimaryKeyRelatedField(queryset=Product.objects.all())
+    from_warehouse = TenantPrimaryKeyRelatedField(
+        queryset=Warehouse.objects.all(), allow_null=True, required=False
+    )
+    to_warehouse = TenantPrimaryKeyRelatedField(
+        queryset=Warehouse.objects.all(), allow_null=True, required=False
+    )
+    supplier = TenantPrimaryKeyRelatedField(
+        queryset=Supplier.objects.all(), allow_null=True, required=False
+    )
+    unit_cost = serializers.DecimalField(
+        max_digits=16, decimal_places=4, required=False, allow_null=True
+    )
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=4)
+
+    product_sku = serializers.CharField(source="product.sku", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    from_warehouse_code = serializers.CharField(
+        source="from_warehouse.code", read_only=True, default=None
+    )
+    to_warehouse_code = serializers.CharField(
+        source="to_warehouse.code", read_only=True, default=None
+    )
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True, default=None)
+    created_by_email = serializers.EmailField(source="created_by.email", read_only=True)
+    total_cost = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = StockMovement
+        fields = [
+            "id",
+            "movement_type",
+            "product",
+            "product_sku",
+            "product_name",
+            "from_warehouse",
+            "from_warehouse_code",
+            "to_warehouse",
+            "to_warehouse_code",
+            "quantity",
+            "unit_cost",
+            "total_cost",
+            "supplier",
+            "supplier_name",
+            "reference",
+            "note",
+            "created_by",
+            "created_by_email",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_by", "created_at"]
