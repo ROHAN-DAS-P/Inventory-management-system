@@ -1,0 +1,205 @@
+"""Stock domain service — the ONLY code path that changes stock.
+
+``record_movement`` validates the movement, locks the affected ``StockLevel`` rows,
+applies quantity + weighted-average-cost changes, inserts the immutable ledger row and
+an audit entry, all inside one database transaction. Any failure rolls everything back,
+which is what makes transfers atomic.
+"""
+
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
+
+from django.db import transaction
+
+from audit.models import record
+from core.exceptions import BusinessRuleError
+
+from .models import ZERO, MovementType, Product, StockLevel, StockMovement, Supplier, Warehouse
+
+COST_Q = Decimal("0.0001")
+
+# (needs_from, needs_to). None = "exactly one of the two" (adjustment).
+WAREHOUSE_RULES = {
+    MovementType.PURCHASE_IN: (False, True),
+    MovementType.SALE_OUT: (True, False),
+    MovementType.TRANSFER: (True, True),
+    MovementType.RETURN: (False, True),
+    MovementType.ADJUSTMENT: None,
+}
+
+MANAGER_ONLY_TYPES = {MovementType.TRANSFER, MovementType.ADJUSTMENT}
+
+
+@dataclass
+class MovementInput:
+    movement_type: str
+    product: Product
+    quantity: Decimal
+    from_warehouse: Warehouse | None = None
+    to_warehouse: Warehouse | None = None
+    unit_cost: Decimal | None = None
+    supplier: Supplier | None = None
+    reference: str = ""
+    note: str = ""
+
+
+def weighted_average(old_qty: Decimal, old_avg: Decimal, in_qty: Decimal, in_cost: Decimal):
+    """New average cost after receiving ``in_qty`` at ``in_cost``.
+
+    A negative on-hand balance carries no cost basis, so it is treated as zero.
+    """
+    base_qty = max(old_qty, ZERO)
+    total_qty = base_qty + in_qty
+    if total_qty <= 0:
+        return in_cost
+    return ((base_qty * old_avg + in_qty * in_cost) / total_qty).quantize(COST_Q, ROUND_HALF_UP)
+
+
+def validate_shape(data: MovementInput):
+    """Type-specific warehouse/cost rules. Raises BusinessRuleError."""
+    errors = {}
+    rule = WAREHOUSE_RULES.get(data.movement_type)
+    has_from, has_to = data.from_warehouse is not None, data.to_warehouse is not None
+
+    if data.movement_type not in WAREHOUSE_RULES:
+        errors["movement_type"] = ["Unknown movement type."]
+    elif rule is None:
+        if has_from == has_to:
+            errors["non_field_errors"] = [
+                "Adjustment needs exactly one of from_warehouse (decrease) or to_warehouse "
+                "(increase)."
+            ]
+    else:
+        need_from, need_to = rule
+        if need_from and not has_from:
+            errors["from_warehouse"] = ["Required for this movement type."]
+        if not need_from and has_from:
+            errors["from_warehouse"] = ["Not allowed for this movement type."]
+        if need_to and not has_to:
+            errors["to_warehouse"] = ["Required for this movement type."]
+        if not need_to and has_to:
+            errors["to_warehouse"] = ["Not allowed for this movement type."]
+
+    if has_from and has_to and data.from_warehouse.pk == data.to_warehouse.pk:
+        errors["to_warehouse"] = ["Source and destination must differ."]
+    if data.quantity is None or data.quantity <= 0:
+        errors["quantity"] = ["Must be greater than zero."]
+    if data.movement_type == MovementType.PURCHASE_IN and data.unit_cost is None:
+        errors["unit_cost"] = ["Required for purchases."]
+    if data.unit_cost is not None and data.unit_cost < 0:
+        errors["unit_cost"] = ["Cannot be negative."]
+    if data.supplier is not None and data.movement_type != MovementType.PURCHASE_IN:
+        errors["supplier"] = ["Only purchases can reference a supplier."]
+    if not data.product.is_active:
+        errors["product"] = ["Product is inactive."]
+    for field in ("from_warehouse", "to_warehouse"):
+        wh = getattr(data, field)
+        if wh is not None and not wh.is_active:
+            errors[field] = ["Warehouse is inactive."]
+
+    if errors:
+        raise BusinessRuleError(errors)
+
+
+def _assert_same_tenant(company, data: MovementInput):
+    # Defence in depth: serializers already scope these, but the service must never
+    # trust its caller with cross-tenant objects.
+    for obj in (data.product, data.from_warehouse, data.to_warehouse, data.supplier):
+        if obj is not None and obj.company_id != company.pk:
+            raise BusinessRuleError("Referenced object does not belong to your company.")
+
+
+def _lock_levels(company, product, warehouses):
+    """get_or_create + SELECT FOR UPDATE, always in warehouse-id order to avoid deadlocks."""
+    levels = {}
+    for wh in sorted(warehouses, key=lambda w: w.pk):
+        StockLevel.objects.get_or_create(company=company, product=product, warehouse=wh)
+        levels[wh.pk] = StockLevel.objects.select_for_update().get(product=product, warehouse=wh)
+    return levels
+
+
+@transaction.atomic
+def record_movement(*, company, user, data: MovementInput) -> StockMovement:
+    _assert_same_tenant(company, data)
+    validate_shape(data)
+
+    # Lock the company row too so the negative-stock policy can't flip mid-movement.
+    company = type(company).objects.select_for_update().get(pk=company.pk)
+
+    warehouses = [w for w in (data.from_warehouse, data.to_warehouse) if w is not None]
+    levels = _lock_levels(company, data.product, warehouses)
+    qty = data.quantity
+    unit_cost = data.unit_cost
+
+    if data.from_warehouse is not None:
+        src = levels[data.from_warehouse.pk]
+        if not company.allow_negative_stock and src.quantity - qty < 0:
+            raise BusinessRuleError(
+                {
+                    "quantity": [
+                        f"Insufficient stock in {data.from_warehouse.code}: "
+                        f"available {src.quantity.normalize():f}, requested {qty.normalize():f}."
+                    ]
+                },
+                code="insufficient_stock",
+            )
+        # Outbound movements leave at the current average cost (cost snapshot on the ledger).
+        unit_cost = src.avg_cost
+        src.quantity -= qty
+        src.save(update_fields=["quantity", "updated_at"])
+
+    if data.to_warehouse is not None:
+        dst = levels[data.to_warehouse.pk]
+        if unit_cost is None:  # return / positive adjustment without explicit cost
+            unit_cost = dst.avg_cost if dst.avg_cost > 0 else data.product.cost_price
+        dst.avg_cost = weighted_average(dst.quantity, dst.avg_cost, qty, unit_cost)
+        dst.quantity += qty
+        dst.save(update_fields=["quantity", "avg_cost", "updated_at"])
+
+    movement = StockMovement.objects.create(
+        company=company,
+        movement_type=data.movement_type,
+        product=data.product,
+        from_warehouse=data.from_warehouse,
+        to_warehouse=data.to_warehouse,
+        quantity=qty,
+        unit_cost=unit_cost or ZERO,
+        supplier=data.supplier,
+        reference=data.reference,
+        note=data.note,
+        created_by=user,
+    )
+    record(
+        company=company,
+        actor=user,
+        action="movement.created",
+        entity=movement,
+        changes={
+            "type": movement.movement_type,
+            "sku": data.product.sku,
+            "quantity": str(qty),
+            "from": data.from_warehouse.code if data.from_warehouse else None,
+            "to": data.to_warehouse.code if data.to_warehouse else None,
+            "unit_cost": str(movement.unit_cost),
+        },
+    )
+    return movement
+
+
+def rebuild_stock_levels(company):
+    """Recompute StockLevel rows from the ledger (drift repair / verification)."""
+    with transaction.atomic():
+        StockLevel.objects.for_company(company).delete()
+        state: dict[tuple[int, int], list[Decimal]] = {}
+        for m in StockMovement.objects.for_company(company).order_by("created_at", "id"):
+            if m.from_warehouse_id:
+                s = state.setdefault((m.product_id, m.from_warehouse_id), [ZERO, ZERO])
+                s[0] -= m.quantity
+            if m.to_warehouse_id:
+                s = state.setdefault((m.product_id, m.to_warehouse_id), [ZERO, ZERO])
+                s[1] = weighted_average(s[0], s[1], m.quantity, m.unit_cost)
+                s[0] += m.quantity
+        StockLevel.objects.bulk_create(
+            StockLevel(company=company, product_id=p, warehouse_id=w, quantity=q, avg_cost=a)
+            for (p, w), (q, a) in state.items()
+        )
