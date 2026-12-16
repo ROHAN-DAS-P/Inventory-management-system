@@ -30,6 +30,8 @@ docker compose up --build
 | http://localhost:8000/api/v1/ | REST API |
 
 The backend container runs migrations and (with `SEED_DEMO=1`) seeds demo data on start.
+Postgres is published on host port **5433** by default (`DB_HOST_PORT`) so it doesn't clash
+with a locally installed Postgres on 5432.
 
 ### Demo credentials (seeded tenant “Acme Retail”)
 
@@ -71,7 +73,8 @@ cd frontend && npm run lint && npm run build
 ```
 
 Tests use SQLite via `config/settings_test.py` for speed; run them against Postgres with
-`DATABASE_URL=postgres://... pytest`.
+`DATABASE_URL=postgres://stock:<password>@localhost:5433/stock pytest` (e.g. against the
+compose `db` service). The concurrency test only runs on Postgres.
 
 ---
 
@@ -231,6 +234,7 @@ curl -X POST http://localhost:8000/api/v1/movements/ \
 | Roles | staff can't write catalog / transfer / adjust / see reports; manager can't manage users or settings; admin can't demote self |
 | Stock logic | weighted average maths, sale/transfer cost snapshots, valuation, low-stock, rebuild == incremental, immutability |
 | Auth | signup → login → refresh; deactivated user locked out; invite accept is single-use; login throttled (429) |
+| Concurrency (Postgres only) | 8 threads sell the last unit simultaneously → exactly one succeeds, stock ends at 0 (proves `SELECT … FOR UPDATE` locking) |
 
 ---
 
@@ -248,7 +252,7 @@ curl -X POST http://localhost:8000/api/v1/movements/ \
 | Invite link logged + returned to admin | Spec allows it; no SMTP setup needed | Admin copies the link from the UI. |
 | Locmem cache for throttling | No Redis dependency | Per-process counters; use Redis in production. |
 | Staff can't transfer/adjust | Interpretation of "stock in/out only" | Easy to change in `services.MANAGER_ONLY_TYPES`. |
-| SQLite for tests | Fast feedback | `select_for_update` is a no-op there; atomicity test still covers rollback. Run with `DATABASE_URL` for Postgres. |
+| SQLite for default test runs | Fast feedback | `select_for_update` is a no-op there; the concurrency test is skipped. The full suite (43 tests) also passes on Postgres via `DATABASE_URL`. |
 
 **Skipped (bonus items)**: CSV import/export, real-time low-stock notifications
 (Channels/SSE), barcode scanning, subscription tiers, Celery nightly valuation snapshots.
@@ -258,7 +262,7 @@ The core (isolation + stock correctness) was prioritised as the intent asks.
 
 - Postgres Row-Level Security policies keyed on a per-request `app.company_id` setting.
 - httpOnly cookie refresh tokens + token blacklist on logout / deactivation.
-- Concurrency test on Postgres (two threads selling the last unit) in CI.
+- CI (GitHub Actions) running the suite against a Postgres service container.
 - Valuation snapshots (Celery beat) for historical "value as of date" reports.
 - CSV import/export, barcode scan input, SSE low-stock alerts.
 - E2E tests (Playwright) for the main flows; GitHub Actions running pytest, ruff, ESLint and build.
