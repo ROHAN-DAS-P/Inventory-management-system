@@ -227,7 +227,7 @@ curl -X POST http://localhost:8000/api/v1/movements/ \
 
 ## 4. Tests
 
-`backend/tests/` (pytest, 40+ tests):
+`backend/tests/` (pytest, 45 tests; 43 run on SQLite, all 45 on Postgres):
 
 | Area | Examples |
 |------|----------|
@@ -237,6 +237,7 @@ curl -X POST http://localhost:8000/api/v1/movements/ \
 | Roles | staff can't write catalog / transfer / adjust / see reports; manager can't manage users or settings; admin can't demote self |
 | Stock logic | weighted average maths, sale/transfer cost snapshots, valuation, low-stock, rebuild == incremental, immutability |
 | Auth | signup → login → refresh; deactivated user locked out; invite accept is single-use; login throttled (429) |
+| API behaviour | product search on a warehouse's stock view filters products (regression test for a 404 bug) |
 | Concurrency (Postgres only) | 8 threads sell the last unit simultaneously → exactly one succeeds, stock ends at 0 (proves `SELECT … FOR UPDATE` locking); 8 simultaneous *first* receipts into an empty product/warehouse all succeed and create exactly one `StockLevel` |
 
 ---
@@ -255,7 +256,7 @@ curl -X POST http://localhost:8000/api/v1/movements/ \
 | Invite link logged + returned to admin | Spec allows it; no SMTP setup needed | Admin copies the link from the UI. |
 | Locmem cache for throttling | No Redis dependency | Per-process counters; use Redis in production. |
 | Staff can't transfer/adjust | Interpretation of "stock in/out only" | Easy to change in `services.MANAGER_ONLY_TYPES`. |
-| SQLite for default test runs | Fast feedback | `select_for_update` is a no-op there; the concurrency test is skipped. The full suite (44 tests) also passes on Postgres via `DATABASE_URL`. |
+| SQLite for default test runs | Fast feedback | `select_for_update` is a no-op there; the 2 concurrency tests are skipped. The full suite (45 tests) also passes on Postgres via `DATABASE_URL`. |
 
 **Skipped (bonus items)**: CSV import/export, real-time low-stock notifications
 (Channels/SSE), barcode scanning, subscription tiers, Celery nightly valuation snapshots.

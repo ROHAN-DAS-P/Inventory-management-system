@@ -73,3 +73,6 @@ Interpretation note: the intent says Staff may “record stock in/out only”. T
 3. Negative stock rejection — disallowed by default; allowed when the tenant setting is on.
 4. Role permission checks — staff cannot create products, transfers, or invites; manager cannot manage users.
 5. Plus: weighted average cost math, ledger immutability, invite flow, signup.
+6. Added after the initial spec — concurrency on Postgres: parallel sales of the last unit
+   cannot oversell (exactly one succeeds), and parallel first receipts into an empty
+   product/warehouse create a single `StockLevel` row. Skipped on SQLite, which has no row locks.
