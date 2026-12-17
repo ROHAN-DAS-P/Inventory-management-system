@@ -178,7 +178,10 @@ carries no cost basis. **Valuation** = Σ `quantity × avg_cost`.
 
 ### 3.4 API
 
-- Versioned under `/api/v1/`; Swagger at `/api/docs/`.
+- Versioned under `/api/v1/`; Swagger at `/api/docs/`, organised into numbered groups that
+  follow the workflow (1. Authentication → … → 10. Audit log), each operation with a one-line
+  summary and an **Access** note (see `core/openapi.py`). Log in via `1. Authentication`,
+  then click **Authorize** and paste the `access` token.
 - List endpoints: page-number pagination (`?page=`, `?page_size=` ≤ 200), `django-filter`
   filters, `?search=` and `?ordering=`.
 - Consistent error envelope:
