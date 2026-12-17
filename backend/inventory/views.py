@@ -125,7 +125,13 @@ class StockMovementViewSet(
     mixins.CreateModelMixin,
     viewsets.GenericViewSet,
 ):
-    """Immutable ledger: list / retrieve / create only. No update or delete routes exist."""
+    """Immutable ledger: list / retrieve / create only. No update or delete routes exist.
+
+    Staff may record PURCHASE_IN, SALE_OUT and RETURN; TRANSFER and ADJUSTMENT need a
+    Manager or Admin. Quantity is always positive: `from_warehouse` = stock leaves,
+    `to_warehouse` = stock arrives. Rejected with 400 `insufficient_stock` if a warehouse
+    would go negative (unless the company allows negative stock).
+    """
 
     queryset = StockMovement.objects.select_related(
         "product", "from_warehouse", "to_warehouse", "supplier", "created_by"
