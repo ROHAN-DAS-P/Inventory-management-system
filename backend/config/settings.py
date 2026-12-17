@@ -109,7 +109,7 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_PAGINATION_CLASS": "core.pagination.StandardPagination",
     "PAGE_SIZE": 20,
-    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_SCHEMA_CLASS": "core.openapi.WorkflowAutoSchema",
     "EXCEPTION_HANDLER": "core.exceptions.api_exception_handler",
     "DEFAULT_THROTTLE_RATES": {"auth": env("AUTH_THROTTLE_RATE")},
     "COERCE_DECIMAL_TO_STRING": True,
@@ -125,10 +125,35 @@ SIMPLE_JWT = {
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "Stock Management API",
-    "DESCRIPTION": "Multi-tenant inventory management. All endpoints are tenant-scoped.",
+    "DESCRIPTION": (
+        "Multi-tenant inventory management. Every endpoint is scoped to the caller's "
+        "company: another company's ids return 404.\n\n"
+        "**How to try it**\n"
+        "1. `1. Authentication` -> `POST /api/v1/auth/login/` -> *Try it out* with "
+        "`admin@acme.test` / `Demo@12345`.\n"
+        "2. Copy the `access` value, click **Authorize** (top right), paste it, *Authorize*.\n"
+        "3. Work down the groups in order: company -> catalogue -> warehouses -> "
+        "movements -> reports.\n\n"
+        "Errors always look like "
+        '`{"error": {"code", "message", "details"}}`. '
+        "Access tokens last 15 minutes; use `/auth/refresh/` for a new pair."
+    ),
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
+    # Workflow-ordered groups and operations (see core/openapi.py).
+    "SORT_OPERATIONS": "core.openapi.operation_sorter",
+    "POSTPROCESSING_HOOKS": [
+        "drf_spectacular.hooks.postprocess_schema_enums",
+        "core.openapi.add_tag_descriptions",
+    ],
+    "SWAGGER_UI_SETTINGS": {
+        "persistAuthorization": True,  # keep the token across page reloads
+        "docExpansion": "list",  # show groups with operations collapsed
+        "filter": True,  # search box for operations
+        "displayRequestDuration": True,
+        "defaultModelsExpandDepth": -1,  # hide the long "Schemas" section
+    },
 }
 
 CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
