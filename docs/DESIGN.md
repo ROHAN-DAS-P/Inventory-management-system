@@ -14,7 +14,7 @@ SDLC stage 3 (Design). Implements [`SPEC.md`](SPEC.md).
 
 - **Multi-tenancy model: shared database, shared schema, `company_id` column.** Simplest to operate, migrations run once, and isolation is enforced in one well-tested layer. Schema-per-tenant (django-tenants) was rejected for the time box and operational cost.
 - **Backend apps**
-  - `core` — tenant base classes (`TenantModel`, `TenantScopedViewSet`, `TenantScopedPrimaryKeyRelatedField`), permissions, exception handler, pagination.
+  - `core` — tenant base classes (`TenantModel` + `for_company()`, `TenantScopedMixin` / `TenantModelViewSet`, `TenantPrimaryKeyRelatedField`), permissions, exception handler, pagination, and `openapi.py` (Swagger grouping, ordering and summaries).
   - `accounts` — `Company`, `User` (custom, email login, `company` + `role`), `Invitation`, auth endpoints.
   - `inventory` — `Category`, `Product`, `Warehouse`, `Supplier`, `StockMovement`, `StockLevel`, and `services.py` (the only code that writes stock).
   - `audit` — `AuditLog` + `record()` helper.
@@ -55,9 +55,9 @@ All money/quantity fields are `Decimal` (`max_digits=14, decimal_places=4` for q
 
 ## 3. Tenant isolation — defence in depth
 
-1. **Queryset level** — `TenantModel.objects.for_company(company)`; `TenantScopedViewSet.get_queryset()` always filters by `request.user.company`. Detail lookups on another tenant's id therefore return **404** (no existence leak).
+1. **Queryset level** — `TenantModel.objects.for_company(company)`; `TenantScopedMixin.get_queryset()` always filters by `request.user.company`. Detail lookups on another tenant's id therefore return **404** (no existence leak).
 2. **Write level** — `perform_create` injects `company` from the authenticated user; `company` is never a writable serializer field.
-3. **Relation level** — `TenantScopedPrimaryKeyRelatedField` restricts the selectable queryset for every FK in a request body (product, warehouse, category, supplier) to the caller's tenant → foreign ids are rejected as “object does not exist”.
+3. **Relation level** — `TenantPrimaryKeyRelatedField` restricts the selectable queryset for every FK in a request body (product, warehouse, category, supplier) to the caller's tenant → foreign ids are rejected as “object does not exist”.
 4. **Permission level** — `IsTenantMember` (authenticated, active, has company) + role permissions; `has_object_permission` double-checks `obj.company_id == user.company_id`.
 5. **Service level** — `record_movement()` asserts that product/warehouses/supplier belong to the movement's company before touching stock.
 
@@ -92,6 +92,12 @@ Any exception rolls back everything → transfer atomicity by construction.
 | `audit-logs/` | GET | admin |
 | `/api/schema/`, `/api/docs/` | GET | public |
 
+Swagger UI (`/api/docs/`) is organised by `core/openapi.py` into numbered groups that follow
+the workflow — 1. Authentication, 2. Company settings, 3. Users & invitations, 4. Categories,
+5. Products, 6. Warehouses & stock levels, 7. Suppliers, 8. Stock movements, 9. Reports,
+10. Audit log. Within a group operations run list → create → get → update → delete; each has
+a one-line summary and an **Access** note generated from its permission class.
+
 Error envelope (all 4xx/5xx from DRF):
 
 ```json
@@ -101,9 +107,19 @@ Error envelope (all 4xx/5xx from DRF):
 ## 6. Frontend structure
 
 ```
-src/lib/api.ts          fetch wrapper, token storage, single-flight refresh, error parsing
-src/lib/auth.tsx        AuthContext (user, role helpers, login/logout)
-src/components/         AppShell (nav filtered by role), DataTable, Pagination, States (loading/empty/error), Modal
-src/app/(auth)/login, signup, accept-invite
-src/app/(app)/dashboard, products, warehouses, warehouses/[id], movements, suppliers, users, reports
+src/lib/api.ts                   fetch wrapper, token storage, single-flight refresh, error parsing
+src/lib/auth.tsx                 AuthProvider / useAuth (current user, can(role), login, signup, logout)
+src/lib/hooks.ts                 useFetch (loading / error / reload), useDebounced (search boxes)
+src/lib/types.ts                 TypeScript types mirroring the API responses
+src/lib/format.ts                money / quantity / date formatting, movement labels and colours
+src/components/AppShell.tsx      session guard, sidebar nav filtered by role, header, per-page role check
+src/components/ui.tsx            Button, Field, Modal, Pagination, StatCard, Badge, Alert and the
+                                 DataState wrapper (loading / empty / error states)
+src/components/MovementTable.tsx movement history table (dashboard, movements, reports)
+src/app/(auth)/                  login, signup, accept-invite
+src/app/(app)/                   dashboard, products, warehouses, warehouses/[id], movements,
+                                 suppliers, users, reports, settings (company + audit log)
 ```
+
+`(auth)` and `(app)` are Next.js route groups: they share a layout (the centred card, or the
+authenticated `AppShell`) without adding a segment to the URL.
