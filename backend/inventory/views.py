@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.db.models import BooleanField, Case, DecimalField, F, Sum, Value, When
 from django.db.models.functions import Coalesce
+from django.shortcuts import get_object_or_404
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
@@ -81,7 +82,11 @@ class WarehouseViewSet(TenantModelViewSet):
     @action(detail=True, methods=["get"])
     def stock(self, request, pk=None):
         """Per-warehouse stock view (paginated, searchable by product)."""
-        warehouse = self.get_object()
+        # Not self.get_object(): that applies this viewset's list filters, so ?search=
+        # (meant for products here) would also filter the warehouse lookup -> false 404.
+        # get_queryset() is still tenant-scoped, so other companies' ids stay 404.
+        warehouse = get_object_or_404(self.get_queryset(), pk=pk)
+        self.check_object_permissions(request, warehouse)
         qs = (
             StockLevel.objects.for_company(request.user.company)
             .filter(warehouse=warehouse)

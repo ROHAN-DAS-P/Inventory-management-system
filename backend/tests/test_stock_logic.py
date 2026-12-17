@@ -258,3 +258,19 @@ def test_low_stock_detection(api, tenant_a):
     stock_in(tenant_a, 3, wh="wh2")  # total 6 across warehouses -> not low
     assert client.get("/api/v1/reports/low-stock/").data["count"] == 0
     assert client.get("/api/v1/products/?low_stock=true").data["count"] == 0
+
+
+def test_warehouse_stock_search_filters_products_not_the_warehouse(api, tenant_a):
+    """?search on /warehouses/{id}/stock/ must search products; it previously also filtered
+    the warehouse lookup itself, so a term not matching the warehouse returned 404."""
+    stock_in(tenant_a, 3)
+    client = api(tenant_a["users"][Role.STAFF])
+    url = f"/api/v1/warehouses/{tenant_a['wh1'].pk}/stock/"
+
+    res = client.get(url, {"search": "widget"})  # product name, not in warehouse name/code
+    assert res.status_code == 200
+    assert [r["product_sku"] for r in res.data["results"]] == ["A-1"]
+
+    res = client.get(url, {"search": "no-such-product"})
+    assert res.status_code == 200
+    assert res.data["count"] == 0
