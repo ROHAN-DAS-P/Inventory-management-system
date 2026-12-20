@@ -23,6 +23,14 @@ pytestmark = [
 
 
 def test_concurrent_sales_cannot_oversell():
+    """8 simultaneous sales of the last unit: exactly one succeeds, stock ends at 0.
+
+    Why: Proves the SELECT ... FOR UPDATE row lock in the stock service; without it, several threads
+    could read "1 available" at the same time and all sell it.
+
+    How: 8 threads, each with its own database connection, wait at a Barrier so they start together;
+    each tries to sell 1 unit. Counts successes and rejections afterwards.
+    """
     tenant = make_tenant("Concurrent", "c")
     stock_in(tenant, 1)  # exactly one unit on hand
     workers = 8
@@ -31,6 +39,7 @@ def test_concurrent_sales_cannot_oversell():
     lock = threading.Lock()
 
     def sell():
+        """Thread body: wait for the others, try to sell one unit, record "ok" or "rejected"."""
         try:
             barrier.wait()
             services.record_movement(
@@ -65,7 +74,11 @@ def test_concurrent_sales_cannot_oversell():
 
 
 def test_concurrent_first_receipts_create_one_level_and_all_succeed():
-    """No StockLevel row exists yet; simultaneous receipts must not collide on creating it."""
+    """No StockLevel row exists yet; simultaneous receipts must not collide on creating it.
+
+    How: 8 threads receive 1 unit each into an empty slot at the same instant. All must succeed, and
+    exactly one StockLevel row with quantity 8 (average cost 10) must exist.
+    """
     tenant = make_tenant("FirstIn", "f")
     workers = 8
     barrier = threading.Barrier(workers)
@@ -73,6 +86,7 @@ def test_concurrent_first_receipts_create_one_level_and_all_succeed():
     lock = threading.Lock()
 
     def receive():
+        """Thread body: wait for the others, receive one unit, collect any exception."""
         try:
             barrier.wait()
             services.record_movement(

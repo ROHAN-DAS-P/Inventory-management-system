@@ -180,6 +180,7 @@ SPECTACULAR_SETTINGS = {
     "POSTPROCESSING_HOOKS": [
         "drf_spectacular.hooks.postprocess_schema_enums",
         "core.openapi.add_tag_descriptions",
+        "core.openapi.strip_developer_notes",
     ],
     "SWAGGER_UI_SETTINGS": {
         "persistAuthorization": True,  # keep the token across page reloads

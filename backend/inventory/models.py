@@ -26,11 +26,20 @@ COST = {"max_digits": 16, "decimal_places": 4}
 ZERO = Decimal("0")
 
 
-# Product grouping, e.g. "Electronics". Name unique within a company.
 class Category(TenantModel):
+    """Purpose: A product group, e.g. "Electronics", used for filtering and reports.
+
+    Why: Lets companies organise a large catalogue.
+
+    How: A TenantModel; the name is unique within a company (case-insensitive check in the
+    serializer, exact check in the database constraint).
+    """
+
     name = models.CharField(max_length=120)
 
     class Meta:
+        """Alphabetical order and one name per company (database unique constraint)."""
+
         ordering = ["name"]
         verbose_name_plural = "categories"
         constraints = [
@@ -38,13 +47,24 @@ class Category(TenantModel):
         ]
 
     def __str__(self):
+        """Readable label: the category name."""
         return self.name
 
 
-# A stock-keeping unit. Quantities are NOT stored here: they live in StockLevel.
 class Product(TenantModel):
-    # Unit of measure shown next to quantities.
+    """Purpose: A stock-keeping unit (SKU) in a company's catalogue.
+
+    Why: Quantities are deliberately NOT stored here: they live per warehouse in StockLevel, which
+    only the stock service may change.
+
+    How: SKU unique per company; prices and reorder level are non-negative decimals; cost_price is a
+    list price used as a fallback cost; reorder_level is the low-stock threshold; inactive products
+    stay in history but cannot be used in new movements.
+    """
+
     class Unit(models.TextChoices):
+        """Purpose: Unit of measure shown next to quantities (pieces, boxes, kg, litres, ...)."""
+
         PIECE = "PCS", "Piece"
         BOX = "BOX", "Box"
         KG = "KG", "Kilogram"
@@ -71,6 +91,8 @@ class Product(TenantModel):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
+        """Alphabetical order and one SKU per company (database unique constraint)."""
+
         ordering = ["name"]
         constraints = [
             # SKU is unique per company, so two companies may both use "A-1".
@@ -78,47 +100,67 @@ class Product(TenantModel):
         ]
 
     def __str__(self):
+        """Readable label, e.g. "ELEC-001 — USB-C Cable 1m"."""
         return f"{self.sku} — {self.name}"
 
 
-# A stock location. Code (e.g. "MAIN") is unique within a company.
 class Warehouse(TenantModel):
+    """Purpose: A stock location (store, depot, overflow room).
+
+    Why: Stock is tracked per warehouse, so transfers and per-location valuation work.
+
+    How: A TenantModel; the code (e.g. "MAIN") is unique within a company. Inactive warehouses keep
+    their history but cannot receive or send new movements.
+    """
+
     name = models.CharField(max_length=120)
     code = models.CharField(max_length=32)
     address = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
 
     class Meta:
+        """Alphabetical order and one code per company (database unique constraint)."""
+
         ordering = ["name"]
         constraints = [
             models.UniqueConstraint(fields=["company", "code"], name="uniq_warehouse_code")
         ]
 
     def __str__(self):
+        """Readable label, e.g. "MAIN — Main Warehouse"."""
         return f"{self.code} — {self.name}"
 
 
-# Who we buy from; optionally linked to purchase movements.
 class Supplier(TenantModel):
+    """Purpose: A company we buy from; optionally linked to purchase movements."""
+
     name = models.CharField(max_length=200)
     email = models.EmailField(blank=True)
     phone = models.CharField(max_length=40, blank=True)
     address = models.TextField(blank=True)
 
     class Meta:
+        """Alphabetical order."""
+
         ordering = ["name"]
 
     def __str__(self):
+        """Readable label: the supplier name."""
         return self.name
 
 
-# What a movement means, and which warehouse fields it uses:
-#   PURCHASE_IN  -> to_warehouse        (stock arrives from a supplier, with a cost)
-#   SALE_OUT     -> from_warehouse      (stock leaves to a customer)
-#   TRANSFER     -> from + to           (moves between two of our warehouses)
-#   ADJUSTMENT   -> from OR to          (stock-take correction: down or up)
-#   RETURN       -> to_warehouse        (a customer brings stock back)
 class MovementType(models.TextChoices):
+    """Purpose: What a stock movement means and which warehouse fields it uses.
+
+    How:
+      PURCHASE_IN  -> to_warehouse    stock arrives from a supplier, with a unit cost
+      SALE_OUT     -> from_warehouse  stock leaves to a customer
+      TRANSFER     -> from + to       stock moves between two of our warehouses
+      ADJUSTMENT   -> from OR to      stock-take correction, down or up
+      RETURN       -> to_warehouse    a customer brings stock back
+    The rules are enforced in services.WAREHOUSE_RULES.
+    """
+
     PURCHASE_IN = "PURCHASE_IN", "Purchase in"
     SALE_OUT = "SALE_OUT", "Sale out"
     TRANSFER = "TRANSFER", "Transfer"
@@ -126,14 +168,30 @@ class MovementType(models.TextChoices):
     RETURN = "RETURN", "Customer return"
 
 
-# Raised when code tries to edit or delete a ledger row.
 class ImmutableError(Exception):
+    """Purpose: Raised when code tries to edit or delete a stock movement.
+
+    Why: The ledger is the history of stock; mistakes are fixed with a new movement.
+    """
+
     pass
 
 
 class StockMovement(TenantModel):
-    """Insert-only ledger row. Quantity is always positive; direction comes from the
-    warehouse fields (from = stock leaves, to = stock arrives)."""
+    """Insert-only ledger row. Quantity is always positive; direction comes from the warehouse
+    fields
+    (from = stock leaves, to = stock arrives).
+
+    Purpose: The permanent record of every stock change: the source of truth for stock.
+
+    Why: An append-only ledger gives a full audit trail and lets StockLevel be rebuilt at any time
+    (rebuild_stock_levels).
+
+    How: unit_cost is a snapshot at the time of the movement (purchase cost, or the average cost for
+    outbound stock). All links use PROTECT, so referenced products, warehouses, suppliers and users
+    cannot be deleted. save() and delete() refuse changes, and database check constraints require
+    quantity > 0 and at least one warehouse.
+    """
 
     movement_type = models.CharField(max_length=16, choices=MovementType.choices, db_index=True)
     # PROTECT everywhere: a product/warehouse/supplier/user that appears in the ledger
@@ -160,6 +218,8 @@ class StockMovement(TenantModel):
     )
 
     class Meta:
+        """Newest first; indexes for history by date and by type; database check constraints."""
+
         ordering = ["-created_at", "-id"]
         indexes = [
             # Speed up the two most common queries: history by date, and filtering by type.
@@ -178,24 +238,39 @@ class StockMovement(TenantModel):
             ),
         ]
 
-    # Insert-only: a row with a pk already exists, so saving it again is refused.
     def save(self, *args, **kwargs):
+        """Insert a new movement; refuse to update an existing one.
+
+        How: A row that already has a primary key exists, so saving it again raises.
+        """
         if self.pk is not None:
             raise ImmutableError("Stock movements are immutable; record a new movement instead.")
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
+        """Always refuse: movements can never be deleted (raises ImmutableError)."""
         raise ImmutableError("Stock movements cannot be deleted.")
 
     @property
     # quantity x unit_cost, rounded to cents (shown in history tables).
     def total_cost(self):
+        """Purpose: quantity x unit_cost, rounded to cents (shown in history tables)."""
         return (self.quantity * self.unit_cost).quantize(Decimal("0.01"))
 
 
 class StockLevel(TenantModel):
-    """Denormalised current quantity + weighted average cost per product per warehouse.
-    Written only by ``inventory.services.record_movement`` inside the movement's transaction."""
+    """Denormalised current quantity + weighted average cost per product per warehouse. Written only
+    by
+    ``inventory.services.record_movement`` inside the movement's transaction.
+
+    Purpose: Fast answers to "how many do we have here, and what are they worth?".
+
+    Why: Summing the whole ledger on every page load would get slower over time. This row also gives
+    the stock service something to lock, so concurrent sales cannot oversell.
+
+    How: One row per (product, warehouse) (unique constraint). It is a cache of the ledger;
+    rebuild_stock_levels recreates it from StockMovement.
+    """
 
     # One row per (product, warehouse) pair (see the unique constraint below). It is a
     # cache of the ledger: rebuild_stock_levels can recreate it from StockMovement.
@@ -206,6 +281,8 @@ class StockLevel(TenantModel):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
+        """Ordered by product name; one row per (product, warehouse)."""
+
         ordering = ["product__name"]
         constraints = [
             models.UniqueConstraint(fields=["product", "warehouse"], name="uniq_stock_level")
@@ -214,4 +291,5 @@ class StockLevel(TenantModel):
     @property
     # Stock value of this slot = quantity x average cost.
     def value(self):
+        """Purpose: Stock value of this slot = quantity x average cost, rounded to cents."""
         return (self.quantity * self.avg_cost).quantize(Decimal("0.01"))

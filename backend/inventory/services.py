@@ -36,10 +36,17 @@ WAREHOUSE_RULES = {
 MANAGER_ONLY_TYPES = {MovementType.TRANSFER, MovementType.ADJUSTMENT}
 
 
-# Plain input object: the API view and seed_demo both build one of these, so the
-# service does not depend on DRF or on request data.
 @dataclass
 class MovementInput:
+    """Purpose: The input of record_movement(): what to move, where, and at what cost.
+
+    Why: A plain dataclass keeps the service independent of DRF and HTTP. The API view and the
+    seed_demo command both build one, so they follow exactly the same rules.
+
+    How: Holds model instances (product, warehouses, supplier) already loaded and checked by the
+    caller, plus quantity, optional unit cost, reference and note.
+    """
+
     movement_type: str
     product: Product
     quantity: Decimal
@@ -55,6 +62,14 @@ def weighted_average(old_qty: Decimal, old_avg: Decimal, in_qty: Decimal, in_cos
     """New average cost after receiving ``in_qty`` at ``in_cost``.
 
     A negative on-hand balance carries no cost basis, so it is treated as zero.
+
+    Purpose: Keep each StockLevel's avg_cost up to date as stock comes in.
+
+    Why: Weighted average cost (WAC) values stock at the average price paid, which is simple and
+    accurate when items are interchangeable.
+
+    How: (on_hand x old_avg + in_qty x in_cost) / (on_hand + in_qty), rounded to 4 places. Example:
+    10 at 5.00 on hand + 10 at 7.00 received -> 6.00 per unit.
     """
     # Example: 10 units at 5.00 on hand, receive 10 at 7.00
     #   -> (10 x 5.00 + 10 x 7.00) / 20 = 6.00 per unit.
@@ -67,7 +82,16 @@ def weighted_average(old_qty: Decimal, old_avg: Decimal, in_qty: Decimal, in_cos
 
 
 def validate_shape(data: MovementInput):
-    """Type-specific warehouse/cost rules. Raises BusinessRuleError."""
+    """Type-specific warehouse/cost rules. Raises BusinessRuleError.
+
+    Purpose: Check a movement makes sense before touching the database.
+
+    Why: Each type has its own rules (a sale needs a source, a purchase needs a cost, ...), and the
+    client should see every problem at once.
+
+    How: Collects errors per field from WAREHOUSE_RULES and the cost/supplier/active checks, then
+    raises one BusinessRuleError (400) with all of them.
+    """
     # Collect every problem first so the client sees all field errors at once.
     errors = {}
     rule = WAREHOUSE_RULES.get(data.movement_type)
@@ -117,6 +141,11 @@ def validate_shape(data: MovementInput):
 
 
 def _assert_same_tenant(company, data: MovementInput):
+    """Raise if the product, a warehouse or the supplier belongs to another company.
+
+    Purpose / Why: Defence in depth: serializers already scope these ids, but the service must never
+    trust its caller with cross-tenant objects (e.g. future scripts or imports).
+    """
     # Defence in depth: serializers already scope these, but the service must never
     # trust its caller with cross-tenant objects.
     for obj in (data.product, data.from_warehouse, data.to_warehouse, data.supplier):
@@ -127,10 +156,17 @@ def _assert_same_tenant(company, data: MovementInput):
 def _lock_levels(company, product, warehouses):
     """get_or_create + SELECT FOR UPDATE, always in warehouse-id order to avoid deadlocks.
 
-    Concurrent first receipts into an empty (product, warehouse) slot are safe: the
-    unique constraint makes the losing INSERT wait for the winner's commit and raise
-    IntegrityError, which get_or_create catches (inside a savepoint) before re-reading
-    the now-committed row. Covered by tests/test_concurrency.py on Postgres.
+    Concurrent first receipts into an empty (product, warehouse) slot are safe: the unique
+    constraint makes the losing INSERT wait for the winner's commit and raise IntegrityError, which
+    get_or_create catches (inside a savepoint) before re-reading the now-committed row. Covered by
+    tests/test_concurrency.py on Postgres.
+
+    Purpose: Return the StockLevel rows a movement will change, locked for this transaction.
+
+    Why: While we hold the lock, no other request can change these rows, so the stock check and
+    update cannot be interleaved with another sale. Two transfers A->B and B->A at the same time
+    would deadlock if each locked its own source first; locking in ascending id order makes both
+    lock the same row first.
     """
     levels = {}
     # Two transfers A->B and B->A at the same time would deadlock if each locked its
@@ -143,9 +179,26 @@ def _lock_levels(company, product, warehouses):
     return levels
 
 
-# Everything below is one transaction: either all of it is saved or none of it.
 @transaction.atomic
 def record_movement(*, company, user, data: MovementInput) -> StockMovement:
+    """Record one stock movement and update stock, atomically.
+
+    Purpose: The ONLY function that changes stock (used by the API and seed_demo).
+
+    Why: One code path for every stock change means the rules (tenant checks, negative stock,
+    average cost, audit) are written, tested and locked down in one place.
+
+    How (all inside @transaction.atomic, so any error undoes everything):
+      1. Check tenant ownership and the movement's shape.
+      2. Lock the company row (its negative-stock policy cannot change mid-way) and
+         the affected StockLevel rows.
+      3. Outbound side: refuse if stock would go negative (unless allowed), take the
+         current average cost as the movement's cost, subtract the quantity.
+      4. Inbound side: work out the cost if none was given, update the weighted
+         average, add the quantity.
+      5. Insert the immutable StockMovement row and 6. its audit entry.
+    Raises BusinessRuleError (400), e.g. code "insufficient_stock".
+    """
     # 1. Validate before touching the database.
     _assert_same_tenant(company, data)
     validate_shape(data)
@@ -220,10 +273,17 @@ def record_movement(*, company, user, data: MovementInput) -> StockMovement:
     return movement
 
 
-# Replays the whole ledger in order with the same maths as record_movement. Used by
-# the rebuild_stock_levels command and by a test proving incremental == rebuilt.
 def rebuild_stock_levels(company):
-    """Recompute StockLevel rows from the ledger (drift repair / verification)."""
+    """Recompute StockLevel rows from the ledger (drift repair / verification).
+
+    Purpose: Prove or restore that StockLevel matches the movement history.
+
+    Why: StockLevel is a cache; if it ever drifted (e.g. a manual database edit), it can be rebuilt
+    from the source of truth. A test checks rebuilt == incrementally kept values.
+
+    How: In one transaction, delete the company's levels, replay every movement in order with the
+    same weighted-average maths, then bulk-create the resulting rows.
+    """
     with transaction.atomic():
         StockLevel.objects.for_company(company).delete()
         # (product_id, warehouse_id) -> [quantity, avg_cost]

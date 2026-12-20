@@ -40,7 +40,16 @@ QTY_OUT = DecimalField(max_digits=18, decimal_places=4)
 
 
 def annotate_stock(qs):
-    """Add total_quantity (across warehouses) and is_low_stock to a Product queryset."""
+    """Add total_quantity (across warehouses) and is_low_stock to a Product queryset.
+
+    Purpose: Shared by the products API, the dashboard and the low-stock report.
+
+    Why: Computing these in SQL (one GROUP BY) is far faster than one query per product, and it lets
+    clients filter and sort by them.
+
+    How: SUM of the product's StockLevel quantities (COALESCE turns "no rows" into 0), then CASE
+    WHEN total <= reorder_level THEN true ELSE false.
+    """
     return qs.annotate(
         # SUM over the product's StockLevel rows; COALESCE turns "no rows" (NULL) into 0.
         # Done in SQL with one GROUP BY instead of one query per product.
@@ -57,9 +66,12 @@ def annotate_stock(qs):
     )
 
 
-# /categories/: ModelViewSet gives list, create, retrieve, update, partial_update and
-# destroy; TenantModelViewSet scopes them all to the caller's company.
 class CategoryViewSet(TenantModelViewSet):
+    """Purpose: /categories/: CRUD for product categories (read any member, write Manager+).
+
+    How: TenantModelViewSet; not paginated because the list is small and feeds dropdowns.
+    """
+
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
     permission_classes = [ReadAnyWriteManager]
@@ -68,8 +80,13 @@ class CategoryViewSet(TenantModelViewSet):
     pagination_class = None  # flat, small list used by dropdowns
 
 
-# /products/: filters (?category, ?is_active, ?unit, ?low_stock) live in ProductFilter.
 class ProductViewSet(TenantModelViewSet):
+    """Purpose: /products/: CRUD for the catalogue, with stock totals.
+
+    How: Filters in ProductFilter (?category, ?is_active, ?unit, ?low_stock), search on
+    SKU/name/barcode/category, ordering including total_quantity.
+    """
+
     queryset = Product.objects.select_related("category")
     serializer_class = ProductSerializer
     permission_classes = [ReadAnyWriteManager]
@@ -78,22 +95,28 @@ class ProductViewSet(TenantModelViewSet):
     ordering_fields = ["name", "sku", "created_at", "total_quantity", "cost_price", "selling_price"]
 
     def get_queryset(self):
+        """Tenant-scoped products with stock totals, in a stable order for pagination."""
         # super() = tenant-scoped queryset; add stock totals; stable order for pagination.
         return annotate_stock(super().get_queryset()).order_by("name", "id")
 
     def perform_create(self, serializer):
+        """Create the product, then re-read it with annotations.
+
+        Why: The response should include total_quantity and is_low_stock like the list does.
+        """
         # Re-read with annotations so the response includes stock fields.
         super().perform_create(serializer)
         serializer.instance = self.get_queryset().get(pk=serializer.instance.pk)
 
-    # Same for updates: return fresh stock totals with the response.
     def perform_update(self, serializer):
+        """Update the product, then re-read it so the response has fresh stock totals."""
         super().perform_update(serializer)
         serializer.instance = self.get_queryset().get(pk=serializer.instance.pk)
 
 
-# /warehouses/ plus the extra /warehouses/{id}/stock/ action below.
 class WarehouseViewSet(TenantModelViewSet):
+    """Purpose: /warehouses/: CRUD for stock locations, plus /warehouses/{id}/stock/."""
+
     queryset = Warehouse.objects.all()
     serializer_class = WarehouseSerializer
     permission_classes = [ReadAnyWriteManager]
@@ -101,11 +124,19 @@ class WarehouseViewSet(TenantModelViewSet):
     search_fields = ["name", "code", "address"]
     ordering_fields = ["name", "code", "created_at"]
 
-    # @action adds a custom route; detail=True puts it under one warehouse:
-    # GET /warehouses/{id}/stock/
     @action(detail=True, methods=["get"])
     def stock(self, request, pk=None):
-        """Per-warehouse stock view (paginated, searchable by product)."""
+        """Per-warehouse stock view (paginated, searchable by product).
+
+        Purpose: GET /warehouses/{id}/stock/?search=: the stock held in one warehouse.
+
+        Why not get_object(): it applies this viewset's list filters, so ?search= (meant for
+        products here) would also filter the warehouse lookup and give a false 404. The queryset is
+        still tenant-scoped, so other companies' ids stay 404.
+
+        How: @action(detail=True) adds this extra route under one warehouse. Load the warehouse,
+        filter its StockLevel rows by SKU or name, paginate.
+        """
         # Not self.get_object(): that applies this viewset's list filters, so ?search=
         # (meant for products here) would also filter the warehouse lookup -> false 404.
         # get_queryset() is still tenant-scoped, so other companies' ids stay 404.
@@ -128,8 +159,13 @@ class WarehouseViewSet(TenantModelViewSet):
         return self.get_paginated_response(StockLevelSerializer(page, many=True).data)
 
 
-# /suppliers/: plain CRUD. Delete is blocked (409) once a movement references it.
 class SupplierViewSet(TenantModelViewSet):
+    """Purpose: /suppliers/: CRUD for suppliers.
+
+    How: Deleting a supplier that a movement references raises ProtectedError, returned as 409
+    Conflict by the exception handler.
+    """
+
     queryset = Supplier.objects.all()
     serializer_class = SupplierSerializer
     permission_classes = [ReadAnyWriteManager]
@@ -137,9 +173,13 @@ class SupplierViewSet(TenantModelViewSet):
     ordering_fields = ["name", "created_at"]
 
 
-# /stock-levels/: read-only. Stock levels change only through movements. The movement
-# form uses ?product=&warehouse= to show "Available: N".
 class StockLevelViewSet(TenantReadOnlyViewSet):
+    """Purpose: /stock-levels/: read-only stock per product and warehouse.
+
+    Why: Stock may change only through movements, so there are no write routes. The movement form
+    uses ?product=&warehouse= to show "Available: N".
+    """
+
     queryset = StockLevel.objects.select_related("product", "warehouse")
     serializer_class = StockLevelSerializer
     filterset_class = StockLevelFilter
@@ -147,8 +187,6 @@ class StockLevelViewSet(TenantReadOnlyViewSet):
     ordering_fields = ["quantity", "avg_cost", "product__name", "warehouse__name"]
 
 
-# /movements/: only the List/Retrieve/Create mixins are included, so PUT, PATCH and
-# DELETE routes do not exist (405).
 class StockMovementViewSet(
     TenantScopedMixin,
     mixins.ListModelMixin,
@@ -162,6 +200,11 @@ class StockMovementViewSet(
     Manager or Admin. Quantity is always positive: `from_warehouse` = stock leaves,
     `to_warehouse` = stock arrives. Rejected with 400 `insufficient_stock` if a warehouse
     would go negative (unless the company allows negative stock).
+
+    Purpose: /movements/: the API for the stock ledger.
+
+    How: Only the List, Retrieve and Create mixins are included, so PUT/PATCH/DELETE return 405.
+    create() hands the write to services.record_movement().
     """
 
     queryset = StockMovement.objects.select_related(
@@ -172,9 +215,18 @@ class StockMovementViewSet(
     search_fields = ["reference", "note", "product__sku", "product__name"]
     ordering_fields = ["created_at", "quantity", "movement_type"]
 
-    # POST /movements/: overridden so the write goes through the stock service instead
-    # of serializer.save().
     def create(self, request, *args, **kwargs):
+        """Purpose: POST /movements/: record a movement through the stock service.
+
+        Why: Overridden so the write goes through record_movement() (locks, stock checks, average
+        cost, audit) instead of a plain serializer.save().
+
+        How:
+          1. Validate the body (shape and tenant-owned ids) -> 400.
+          2. Staff may not record transfers or adjustments -> 403.
+          3. record_movement() does the atomic update -> 400 insufficient_stock if refused.
+          4. Return the saved movement (201).
+        """
         serializer = self.get_serializer(data=request.data)
         # 1. Shape and tenant checks (ids must belong to my company) -> 400 on failure.
         serializer.is_valid(raise_exception=True)

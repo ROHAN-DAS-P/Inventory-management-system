@@ -98,6 +98,11 @@ the workflow — 1. Authentication, 2. Company settings, 3. Users & invitations,
 10. Audit log. Within a group operations run list → create → get → update → delete; each has
 a one-line summary and an **Access** note generated from its permission class.
 
+Every backend class and function has a docstring: an optional API-facing first part,
+then **Purpose / Why / How** notes for developers. Swagger shows only the text before the
+first `Purpose:` line (`api_text()` and the `strip_developer_notes` hook in `core/openapi.py`),
+so the developer notes never leak into the public API docs.
+
 Error envelope (all 4xx/5xx from DRF):
 
 ```json
