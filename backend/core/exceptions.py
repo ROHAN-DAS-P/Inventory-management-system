@@ -16,27 +16,51 @@ from rest_framework.views import exception_handler
 
 
 class BusinessRuleError(exceptions.APIException):
-    """Domain rule violation (e.g. insufficient stock). Maps to 400."""
+    """Domain rule violation (e.g. insufficient stock). Maps to 400.
+
+    Purpose: Raised by the stock service when a request is well-formed but breaks a rule.
+
+    Why: Clients need a stable machine-readable code (e.g. "insufficient_stock") separate from the
+    human message, so the UI can react to specific errors.
+
+    How: A DRF APIException with status 400 that remembers `error_code`, which api_exception_handler
+    puts into the error envelope.
+    """
 
     status_code = status.HTTP_400_BAD_REQUEST
     default_code = "business_rule_violation"
     default_detail = "Business rule violated."
 
     def __init__(self, detail=None, code=None):
+        """Store the message/details and the error code (defaults to business_rule_violation)."""
         super().__init__(detail, code)
         self.error_code = code or self.default_code
 
 
-# 409: the request is valid but conflicts with existing data (e.g. deleting a
-# product that stock movements still reference).
 class ConflictError(exceptions.APIException):
+    """Purpose: 409 Conflict: the request is valid but clashes with existing data.
+
+    Why: Deleting a product, warehouse or supplier that stock movements still reference must fail
+    clearly, not with a 500 database error.
+
+    How: api_exception_handler converts Django's ProtectedError into this exception.
+    """
+
     status_code = status.HTTP_409_CONFLICT
     default_code = "conflict"
     default_detail = "Conflict."
 
 
-# DRF errors can be nested lists/dicts; dig out the first message for the summary.
 def _first_message(detail):
+    """Return the first human-readable message inside a DRF error detail.
+
+    Purpose: Fill the envelope's `message` with one readable sentence.
+
+    Why: DRF error details can be nested lists and dicts, e.g. {"sku": ["Already in use."]}.
+
+    How: Recursively takes the first list item or dict value; field errors are prefixed with the
+    field name ("sku: Already in use."), general errors are not.
+    """
     if isinstance(detail, list) and detail:
         return _first_message(detail[0])
     if isinstance(detail, dict) and detail:
@@ -46,9 +70,22 @@ def _first_message(detail):
     return str(detail)
 
 
-# Registered as REST_FRAMEWORK["EXCEPTION_HANDLER"]. DRF calls it for any exception
-# raised in a view. Step 1: convert Django's own exceptions into DRF ones.
 def api_exception_handler(exc, context):
+    """Turn every API error into {"error": {"code", "message", "details"}}.
+
+    Purpose: Registered as REST_FRAMEWORK["EXCEPTION_HANDLER"]; DRF calls it for any exception
+    raised in a view.
+
+    Why: One predictable error shape lets the frontend handle all errors in one place (lib/api.ts
+    turns it into ApiError).
+
+    How:
+      1. Convert Django exceptions (ValidationError, Http404, PermissionDenied,
+         ProtectedError) into their DRF equivalents.
+      2. Let DRF's default handler build the response (status code, headers).
+      3. Reshape the body into the envelope, keeping DRF's headers (Retry-After, ...).
+    Unknown exceptions return None, so Django produces a normal 500.
+    """
     if isinstance(exc, DjangoValidationError):
         exc = exceptions.ValidationError(
             exc.message_dict if hasattr(exc, "error_dict") else exc.messages

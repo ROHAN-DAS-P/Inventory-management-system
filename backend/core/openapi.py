@@ -10,6 +10,7 @@ Swagger UI groups operations by tag. Without this module every endpoint lands in
 """
 
 import inspect
+import re
 
 from drf_spectacular.openapi import AutoSchema
 
@@ -104,6 +105,15 @@ METHOD_ORDER = {"GET": 0, "POST": 1, "PUT": 2, "PATCH": 3, "DELETE": 4}
 
 
 def _path_key(path: str) -> str:
+    """Map an API path to its group key, e.g. /api/v1/products/{id}/ -> "products".
+
+    Purpose: Decide which Swagger group (and summary) an endpoint belongs to.
+
+    Why: Most areas are identified by their first path segment, but auth/ and reports/ hold several
+    distinct endpoints, so they use two segments ("auth/login").
+
+    How: Strips the /api/v1/ prefix, splits on "/" and keeps one or two segments.
+    """
     parts = [p for p in path.removeprefix(API_PREFIX).split("/") if p]
     if parts and parts[0] in ("auth", "reports") and len(parts) > 1:
         return "/".join(parts[:2])
@@ -111,7 +121,15 @@ def _path_key(path: str) -> str:
 
 
 def operation_sorter(endpoint):
-    """SORT_OPERATIONS key: workflow group, then resource, then list -> detail, then method."""
+    """SORT_OPERATIONS key: workflow group, then resource, then list -> detail, then method.
+
+    Purpose: Tells drf-spectacular in which order to list operations in Swagger.
+
+    Why: The default alphabetical order hides the workflow (log in, set up, record stock).
+
+    How: Returns a tuple that Python sorts element by element: group number, position in the group,
+    path depth ({id} count), path length, then GET/POST/PUT/PATCH/DELETE.
+    """
     path, _regex, method, _callback = endpoint
     group, idx = _POSITION.get(_path_key(path), (len(GROUPS), 0))
     depth = path.count("{")  # collection before /{id}/ before /{id}/stock/
@@ -119,15 +137,31 @@ def operation_sorter(endpoint):
 
 
 class WorkflowAutoSchema(AutoSchema):
-    """AutoSchema with workflow tags, generated summaries and an access note."""
+    """AutoSchema with workflow tags, generated summaries and an access note.
+
+    Purpose: The project's OpenAPI generator (DEFAULT_SCHEMA_CLASS in settings.py).
+
+    Why: Readable, ordered API documentation without decorating every view by hand.
+
+    How: Overrides drf-spectacular's get_tags, get_summary and get_description hooks.
+    """
 
     def _key(self):
+        """Group key of the operation being documented (see _path_key)."""
         return _path_key(self.path)
 
     def get_tags(self):
+        """Return the numbered group (tag) for this operation, e.g. "5. Products"."""
         return [_TAG_FOR.get(self._key(), "Other")]
 
     def get_summary(self):
+        """Return the one-line summary shown next to the operation in Swagger.
+
+        Purpose / Why: Hand-written summaries (SUMMARIES) for special endpoints, a generated one
+        ("List products", "Delete a warehouse") for plain CRUD.
+
+        How: Looks up (method, key) in SUMMARIES, else falls back to _generic_summary().
+        """
         key = self._key()
         if key == "warehouses" and self.path.rstrip("/").endswith("/stock"):
             key = "warehouses/stock"
@@ -136,21 +170,27 @@ class WorkflowAutoSchema(AutoSchema):
         return self._generic_summary()
 
     def get_description(self):
+        """Return the operation's description: the view's docstring plus who may call it.
+
+        Purpose: Fill the description shown when an operation is expanded in Swagger.
+
+        Why: Only API-facing text belongs there: docstrings inherited from internal base classes,
+        and the developer notes (Purpose/Why/How), are left out.
+
+        How: Uses the docstring of the action method if the view defines one itself, else the view
+        class's own docstring, trimmed by api_text(); then appends an "Access:" line looked up from
+        the view's permission classes.
+        """
         # Only docstrings written on the view itself (or its action), never ones inherited
         # from internal base classes such as TenantScopedMixin.
         action = getattr(self.view, getattr(self.view, "action", None) or "", None)
         own = self.view.__class__.__dict__.get("__doc__")
-        doc = (
-            (
-                action.__doc__
-                if action is not None
-                and action.__qualname__.startswith(self.view.__class__.__name__)
-                else None
-            )
-            or own
-            or ""
+        action_doc = (
+            action.__doc__
+            if action is not None and action.__qualname__.startswith(self.view.__class__.__name__)
+            else None
         )
-        desc = inspect.cleandoc(doc) if doc else ""
+        desc = api_text(action_doc) or api_text(own)
         perms = [p.__name__ for p in getattr(self.view, "permission_classes", [])]
         access = next((ACCESS[p] for p in perms if p in ACCESS), None)
         if access:
@@ -158,6 +198,10 @@ class WorkflowAutoSchema(AutoSchema):
         return desc
 
     def _generic_summary(self):
+        """Build a summary such as "List products" from the HTTP method and model name.
+
+        How: Uses the model's verbose_name(_plural) and whether the path has an {id}.
+        """
         model = getattr(getattr(self.view, "queryset", None), "model", None)
         one = str(model._meta.verbose_name) if model else "item"
         many = str(model._meta.verbose_name_plural) if model else "items"
@@ -172,7 +216,63 @@ class WorkflowAutoSchema(AutoSchema):
         }.get((self.method, detail), f"{self.method} {self.path}")
 
 
+# Docstrings in this project end with "Purpose: / Why: / How:" notes for developers.
+# Only the text before the first "Purpose:" line belongs in the public API docs.
+_DEV_NOTES = re.compile(r"^Purpose:", re.MULTILINE)
+
+
+def api_text(doc):
+    """Return the part of a docstring meant for API users (before the first "Purpose:").
+
+    Purpose: Keep developer notes in docstrings out of the public Swagger page.
+
+    Why: Docstrings here explain purpose/why/how for people reading the code; API users only need
+    the short description at the top (often there is none).
+
+    How: cleandoc() removes indentation, then the regex splits at a line starting with "Purpose:"
+    and the first part is returned.
+    """
+    return _DEV_NOTES.split(inspect.cleandoc(doc), maxsplit=1)[0].strip() if doc else ""
+
+
+def strip_developer_notes(result, generator, request, public):
+    """Postprocessing hook: remove developer notes from schema component descriptions.
+
+    Purpose: drf-spectacular copies serializer and property docstrings into the schema; this trims
+    them the same way api_text() trims operation descriptions.
+
+    Why: So adding Purpose/Why/How docstrings never changes the published API docs.
+
+    How: Walks result["components"] recursively; any description containing a "Purpose:" line is cut
+    there, and dropped if nothing is left.
+    """
+
+    def walk(node):
+        """Visit every dict and list in the schema and trim description fields."""
+        if isinstance(node, dict):
+            desc = node.get("description")
+            if isinstance(desc, str) and _DEV_NOTES.search(desc):
+                trimmed = api_text(desc)
+                if trimmed:
+                    node["description"] = trimmed
+                else:
+                    del node["description"]
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(result.get("components", {}))
+    return result
+
+
 def add_tag_descriptions(result, generator, request, public):
-    """Postprocessing hook: ordered tag list with descriptions (Swagger keeps this order)."""
+    """Postprocessing hook: ordered tag list with descriptions (Swagger keeps this order).
+
+    Purpose: Show the numbered groups in workflow order, each with a short explanation.
+
+    How: Replaces the schema's "tags" list with TAGS, built from GROUPS above.
+    """
     result["tags"] = TAGS
     return result
