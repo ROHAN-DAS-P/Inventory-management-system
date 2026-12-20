@@ -2,6 +2,10 @@
 
 python manage.py seed_demo            # idempotent: skips if the demo company exists
 python manage.py seed_demo --reset    # delete and recreate the demo tenant
+
+Two companies are created: "Acme Retail" (the demo, 3 users, ~60 movements) and
+"Globex Corp" (one product) to show that one company never sees another's data.
+Docker runs this on start-up when SEED_DEMO=1 (see backend/entrypoint.sh).
 """
 
 import random
@@ -15,6 +19,7 @@ from inventory import services
 from inventory.models import Category, MovementType, Product, Supplier, Warehouse
 
 DEMO_COMPANY = "Acme Retail"
+# Demo-only credentials, printed in the README. Never use for real accounts.
 DEMO_PASSWORD = "Demo@12345"
 USERS = [
     ("admin@acme.test", Role.ADMIN, "Ada", "Admin"),
@@ -56,7 +61,9 @@ class Command(BaseCommand):
         if Company.objects.filter(name=DEMO_COMPANY).exists():
             self.stdout.write(self.style.WARNING("Demo tenant exists; use --reset to recreate."))
             return
+        # Fixed seed -> the same barcodes every run (reproducible demo data).
         random.seed(42)
+        # All-or-nothing: a failure halfway leaves no half-seeded company behind.
         with transaction.atomic():
             self._seed_demo()
             self._seed_other()
@@ -71,6 +78,8 @@ class Command(BaseCommand):
         from audit.models import AuditLog
         from inventory.models import StockLevel, StockMovement
 
+        # _raw_delete issues a plain SQL DELETE, skipping the model's delete() guard.
+        # Acceptable only here, for throwaway demo data.
         StockMovement.objects.filter(company=company)._raw_delete(StockMovement.objects.db)
         StockLevel.objects.filter(company=company).delete()
         AuditLog.objects.filter(company=company)._raw_delete(AuditLog.objects.db)
@@ -127,6 +136,8 @@ class Command(BaseCommand):
                 )
             )
 
+        # Every stock change goes through the real service, so levels, average costs and
+        # audit rows are produced exactly as in production.
         def move(user, mtype, product, qty, **kw):
             services.record_movement(
                 company=company,
@@ -140,6 +151,8 @@ class Command(BaseCommand):
             supplier = suppliers[
                 0 if p.sku.startswith("ELEC") else 1 if p.sku.startswith("OFF") else 2
             ]
+            # Per product: buy 2x reorder level, buy again at +10% cost, move a quarter to
+            # NORTH, then sell. Every 4th product is sold below its reorder level (low stock).
             base = int(p.reorder_level) * 2
             # Two purchases at different costs -> weighted average differs from list cost.
             move(
@@ -181,6 +194,7 @@ class Command(BaseCommand):
                 from_warehouse=main,
                 reference=f"SO-{3000 + i}",
             )
+            # Sprinkle in some returns and adjustments so every movement type appears.
             if i % 3 == 0:
                 move(staff, MovementType.RETURN, p, 1, to_warehouse=main, note="Customer return")
             if i % 5 == 0:

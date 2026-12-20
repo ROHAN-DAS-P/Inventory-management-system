@@ -1,5 +1,8 @@
 "use client";
 
+// /suppliers - supplier directory (writes need Manager+). Deleting a supplier that
+// purchases reference is refused by the API with 409, shown as an alert.
+
 import { useState } from "react";
 import { Alert, Button, DataState, Field, Modal, PageHeader, Pagination } from "@/components/ui";
 import { api, ApiError, errorMessage } from "@/lib/api";
@@ -23,6 +26,7 @@ export default function SuppliersPage() {
     page_size: PAGE_SIZE,
   });
 
+  // Ask first, then DELETE; the API error message is shown if it is refused.
   async function remove(s: Supplier) {
     if (!confirm(`Delete supplier "${s.name}"?`)) return;
     setActionError(null);
@@ -116,6 +120,7 @@ export default function SuppliersPage() {
   );
 }
 
+// Create / edit form. `supplier` undefined = create, otherwise edit.
 function SupplierForm({
   supplier,
   onClose,

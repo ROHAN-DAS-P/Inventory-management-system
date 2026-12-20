@@ -1,4 +1,9 @@
+# Full stack: PostgreSQL + Django API + Next.js frontend.
+# Values like ${SECRET_KEY} come from the root .env file (copy .env.example).
+# ${VAR:-default} uses a default; ${VAR:?message} refuses to start if VAR is unset.
 services:
+  # PostgreSQL database. Data lives in the named volume "pgdata", so it survives
+  # restarts; `docker compose down -v` deletes it.
   db:
     image: postgres:16-alpine
     environment:
@@ -9,22 +14,26 @@ services:
       - pgdata:/var/lib/postgresql/data
     ports:
       - "${DB_HOST_PORT:-5433}:5432"  # 5432 is often taken by a local Postgres
+    # "healthy" once Postgres accepts connections; the backend waits for this.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
 
+  # Django API on http://localhost:8000 (Swagger at /api/docs/).
   backend:
     build: ./backend
     environment:
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
       DEBUG: ${DEBUG:-False}
+      # Inside the compose network the database host is the service name "db".
       DATABASE_URL: postgres://${POSTGRES_USER:-stock}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-stock}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1,backend}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
       AUTH_THROTTLE_RATE: ${AUTH_THROTTLE_RATE:-10/min}
+      # 1 = load demo data on start-up (skipped if it already exists).
       SEED_DEMO: ${SEED_DEMO:-1}
     depends_on:
       db:
@@ -32,6 +41,8 @@ services:
     ports:
       - "8000:8000"
 
+  # Next.js app on http://localhost:3000. The browser calls the API directly,
+  # so NEXT_PUBLIC_API_URL must be an address the *browser* can reach.
   frontend:
     build:
       context: ./frontend

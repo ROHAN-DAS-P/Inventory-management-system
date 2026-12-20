@@ -1,12 +1,20 @@
-"""Django settings. All environment-specific values come from environment / .env."""
+"""Django settings. All environment-specific values come from environment / .env.
+
+Nothing secret is hard-coded: SECRET_KEY, DATABASE_URL, DEBUG, hosts and CORS
+origins are read from environment variables (docker-compose sets them, or a local
+.env file does). See the root .env.example for the full list.
+"""
 
 from datetime import timedelta
 from pathlib import Path
 
 import environ
 
+# The backend/ folder (this file is backend/config/settings.py).
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# Declare the type and default of optional variables. Required ones (SECRET_KEY,
+# DATABASE_URL) have no default, so Django refuses to start if they are missing.
 env = environ.Env(
     DEBUG=(bool, False),
     ALLOWED_HOSTS=(list, ["localhost", "127.0.0.1"]),
@@ -23,6 +31,12 @@ DEBUG = env("DEBUG")
 ALLOWED_HOSTS = env("ALLOWED_HOSTS")
 FRONTEND_URL = env("FRONTEND_URL")
 
+# Apps Django loads. Our own apps are split by domain:
+#   core      - shared tenancy/permission/error plumbing (no models of its own)
+#   accounts  - companies, users, roles, invitations, auth endpoints
+#   inventory - catalogue, warehouses, the stock ledger and the stock service
+#   audit     - append-only audit log
+#   reports   - read-only aggregate endpoints
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -45,6 +59,8 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    # Must sit high up so CORS headers are added even to error responses. It lets the
+    # Next.js app on another origin (localhost:3000) call this API from the browser.
     "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -74,9 +90,13 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 
 # DATABASE_URL, e.g. postgres://stock:stock@localhost:5432/stock
+# Parse the URL into Django's DATABASES dict (engine, host, port, name, user, password).
 DATABASES = {"default": env.db("DATABASE_URL")}
+# We do NOT wrap every request in a transaction. Write paths that need atomicity
+# (stock movements, signup, invite accept) open transaction.atomic() explicitly.
 DATABASES["default"]["ATOMIC_REQUESTS"] = False
 
+# Our custom user: logs in with email and carries company + role.
 AUTH_USER_MODEL = "accounts.User"
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -95,13 +115,19 @@ STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+# Browser origins allowed to call the API (the frontend URL).
 CORS_ALLOWED_ORIGINS = env("CORS_ALLOWED_ORIGINS")
 
+# Defaults applied to every DRF view unless the view overrides them.
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
+        # Read 'Authorization: Bearer <token>' and load the user from the database.
         "rest_framework_simplejwt.authentication.JWTAuthentication",
     ],
+    # Secure by default: every endpoint needs an active user who belongs to a company.
+    # Public endpoints (signup, login, ...) opt out explicitly with AllowAny.
     "DEFAULT_PERMISSION_CLASSES": ["core.permissions.IsTenantMember"],
+    # Enables ?field=value filters, ?search= and ?ordering= on list endpoints.
     "DEFAULT_FILTER_BACKENDS": [
         "django_filters.rest_framework.DjangoFilterBackend",
         "rest_framework.filters.SearchFilter",
@@ -109,12 +135,18 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_PAGINATION_CLASS": "core.pagination.StandardPagination",
     "PAGE_SIZE": 20,
+    # Custom OpenAPI generator that groups and orders Swagger (core/openapi.py).
     "DEFAULT_SCHEMA_CLASS": "core.openapi.WorkflowAutoSchema",
+    # Turns every error into {"error": {"code", "message", "details"}}.
     "EXCEPTION_HANDLER": "core.exceptions.api_exception_handler",
+    # Rate for views with throttle_scope = "auth" (signup, login, refresh, accept-invite).
     "DEFAULT_THROTTLE_RATES": {"auth": env("AUTH_THROTTLE_RATE")},
+    # Send decimals as strings ("12.50") so JavaScript never rounds money/quantities.
     "COERCE_DECIMAL_TO_STRING": True,
 }
 
+# JWT settings: short-lived access tokens, longer refresh tokens that rotate
+# (each refresh returns a new refresh token).
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=env.int("JWT_ACCESS_MINUTES", default=15)),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=env.int("JWT_REFRESH_DAYS", default=7)),
@@ -123,6 +155,7 @@ SIMPLE_JWT = {
     "AUTH_HEADER_TYPES": ("Bearer",),
 }
 
+# OpenAPI / Swagger UI configuration (served at /api/docs/).
 SPECTACULAR_SETTINGS = {
     "TITLE": "Stock Management API",
     "DESCRIPTION": (
@@ -140,6 +173,7 @@ SPECTACULAR_SETTINGS = {
     ),
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
+    # Separate request and response schemas, so read-only fields are not shown as inputs.
     "COMPONENT_SPLIT_REQUEST": True,
     # Workflow-ordered groups and operations (see core/openapi.py).
     "SORT_OPERATIONS": "core.openapi.operation_sorter",
@@ -156,10 +190,14 @@ SPECTACULAR_SETTINGS = {
     },
 }
 
+# In-memory cache, used by the rate limiter. Per process: with several gunicorn
+# workers each keeps its own counters (Redis would share them in production).
 CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 
+# How long an invitation link stays valid.
 INVITE_TTL_HOURS = 72
 
+# Print INFO logs from our apps to the console (e.g. the invite link for the admin).
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,

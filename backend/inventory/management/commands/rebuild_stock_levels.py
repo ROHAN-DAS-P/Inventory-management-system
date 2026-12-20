@@ -1,3 +1,9 @@
+"""Management command: python manage.py rebuild_stock_levels [--company ID]
+
+Recalculates every StockLevel from the movement ledger. Use it to repair or verify
+the denormalised levels; the result should equal the incrementally kept values.
+"""
+
 from django.core.management.base import BaseCommand
 
 from accounts.models import Company

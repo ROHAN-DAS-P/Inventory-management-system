@@ -1,5 +1,11 @@
 "use client";
 
+// /products - the product catalogue.
+//
+// Everyone can browse, search and filter; Manager+ can create, edit, (de)activate
+// products and manage categories. Quantities shown are totals across all warehouses,
+// computed by the API (they cannot be edited here: stock changes only via movements).
+
 import { useState } from "react";
 import {
   Alert,
@@ -21,6 +27,7 @@ const PAGE_SIZE = 20;
 
 export default function ProductsPage() {
   const { can } = useAuth();
+  // Hide write actions for Staff (the API would refuse them with 403 anyway).
   const canEdit = can("MANAGER");
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("");
@@ -30,8 +37,10 @@ export default function ProductsPage() {
   const [page, setPage] = useState(1);
   const [editing, setEditing] = useState<Product | "new" | null>(null);
   const [showCategories, setShowCategories] = useState(false);
+  // Wait until typing pauses before searching, instead of one request per key.
   const q = useDebounced(search);
 
+  // Categories feed the filter dropdown and the product form (not paginated).
   const categories = useFetch<Category[]>("/categories/");
   const { data, error, loading, reload } = useFetch<Paginated<Product>>("/products/", {
     search: q,
@@ -43,6 +52,7 @@ export default function ProductsPage() {
     page_size: PAGE_SIZE,
   });
 
+  // Wraps a filter setter so changing any filter also jumps back to page 1.
   const resetPage = <T,>(fn: (v: T) => void) => (v: T) => {
     fn(v);
     setPage(1);
@@ -193,6 +203,7 @@ export default function ProductsPage() {
   );
 }
 
+// Create / edit form in a modal. `product` undefined = create, otherwise edit.
 function ProductForm({
   product,
   categories,
@@ -225,8 +236,10 @@ function ProductForm({
     e.preventDefault();
     setBusy(true);
     setError(null);
+    // The API expects a category id number, or null for "no category".
     const body = { ...form, category: form.category ? Number(form.category) : null };
     try {
+      // PATCH sends only an update to an existing product; POST creates a new one.
       if (product) await api.patch(`/products/${product.id}/`, body);
       else await api.post("/products/", body);
       onSaved();
@@ -299,6 +312,7 @@ function ProductForm({
   );
 }
 
+// Small modal to add and delete categories (Manager+).
 function CategoryManager({
   categories,
   onClose,

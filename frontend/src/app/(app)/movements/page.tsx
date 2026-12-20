@@ -1,5 +1,10 @@
 "use client";
 
+// /movements - the stock ledger: filterable history plus the "Record movement" form.
+//
+// Movements are the only way stock changes. They cannot be edited or deleted; a
+// mistake is corrected with a new movement (e.g. an adjustment).
+
 import { useState } from "react";
 import { MovementTable } from "@/components/MovementTable";
 import { Alert, Button, DataState, Field, Modal, PageHeader, Pagination } from "@/components/ui";
@@ -11,6 +16,7 @@ import type { Movement, MovementType, Paginated, Product, StockLevel, Supplier, 
 
 const PAGE_SIZE = 20;
 const ALL_TYPES: MovementType[] = ["PURCHASE_IN", "SALE_OUT", "TRANSFER", "ADJUSTMENT", "RETURN"];
+// Types Staff may not record (mirrors MANAGER_ONLY_TYPES in the backend).
 const MANAGER_TYPES: MovementType[] = ["TRANSFER", "ADJUSTMENT"];
 
 export default function MovementsPage() {
@@ -24,6 +30,7 @@ export default function MovementsPage() {
   const [flash, setFlash] = useState<string | null>(null);
   const q = useDebounced(search);
 
+  // Warehouses for the filter dropdown (page_size 200 = all of them for an MVP).
   const warehouses = useFetch<Paginated<Warehouse>>("/warehouses/", { page_size: 200 });
   const { data, error, loading, reload } = useFetch<Paginated<Movement>>("/movements/", {
     movement_type: type,
@@ -34,6 +41,7 @@ export default function MovementsPage() {
     page,
     page_size: PAGE_SIZE,
   });
+  // Wrap a filter setter so changing a filter resets to page 1.
   const filter = <T,>(fn: (v: T) => void) => (v: T) => {
     fn(v);
     setPage(1);
@@ -104,6 +112,7 @@ export default function MovementsPage() {
   );
 }
 
+// The "Record movement" modal. The fields shown depend on the movement type.
 function MovementForm({
   warehouses,
   onClose,
@@ -114,8 +123,10 @@ function MovementForm({
   onSaved: (m: Movement) => void;
 }) {
   const { can } = useAuth();
+  // Staff only see purchase, sale and return.
   const types = ALL_TYPES.filter((t) => can("MANAGER") || !MANAGER_TYPES.includes(t));
   const [type, setType] = useState<MovementType>("PURCHASE_IN");
+  // Adjustments only: "in" adds stock (to_warehouse), "out" removes it (from_warehouse).
   const [direction, setDirection] = useState<"in" | "out">("in");
   const [form, setForm] = useState({
     product: "",
@@ -131,16 +142,21 @@ function MovementForm({
   const [busy, setBusy] = useState(false);
 
   const products = useFetch<Paginated<Product>>("/products/", { is_active: "true", page_size: 200 });
+  // Suppliers are only loaded for purchases (path null = do not fetch).
   const suppliers = useFetch<Paginated<Supplier>>(type === "PURCHASE_IN" ? "/suppliers/" : null, {
     page_size: 200,
   });
 
   // Which warehouse fields this type needs.
+  // Which warehouse fields this type needs: same rules as WAREHOUSE_RULES in
+  // backend/inventory/services.py. The server validates again.
   const needsFrom = type === "SALE_OUT" || type === "TRANSFER" || (type === "ADJUSTMENT" && direction === "out");
   const needsTo =
     type === "PURCHASE_IN" || type === "RETURN" || type === "TRANSFER" || (type === "ADJUSTMENT" && direction === "in");
+  // Cost is entered for stock coming in; outbound stock leaves at its average cost.
   const showCost = type === "PURCHASE_IN" || type === "RETURN" || (type === "ADJUSTMENT" && direction === "in");
 
+  // Live "Available: N" for the chosen product in the source warehouse.
   const source = useFetch<Paginated<StockLevel>>(
     needsFrom && form.product && form.from_warehouse ? "/stock-levels/" : null,
     { product: form.product, warehouse: form.from_warehouse },
@@ -155,6 +171,7 @@ function MovementForm({
     e.preventDefault();
     setBusy(true);
     setError(null);
+    // Empty inputs are sent as null ("not given"), not as 0.
     const num = (v: string) => (v ? Number(v) : null);
     const body = {
       movement_type: type,
@@ -168,6 +185,7 @@ function MovementForm({
       note: form.note,
     };
     try {
+      // One POST does everything: the server checks stock, updates levels and audits.
       onSaved(await api.post<Movement>("/movements/", body));
     } catch (err) {
       setError(err instanceof ApiError ? err : errorMessage(err));
@@ -176,6 +194,7 @@ function MovementForm({
     }
   }
 
+  // Warehouse options; a transfer's destination excludes the chosen source.
   const whOptions = (exclude?: string) =>
     warehouses
       .filter((w) => String(w.id) !== exclude)

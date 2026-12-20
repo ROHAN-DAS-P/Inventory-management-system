@@ -1,3 +1,7 @@
+"""Routes for inventory. Each router.register() creates a list URL (/products/) and a
+detail URL (/products/{id}/); the viewset decides which HTTP methods they accept.
+"""
+
 from rest_framework.routers import DefaultRouter
 
 from . import views

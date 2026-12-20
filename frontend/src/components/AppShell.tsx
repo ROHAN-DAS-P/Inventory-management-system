@@ -1,5 +1,9 @@
 "use client";
 
+// Layout for every logged-in page: session guard, sidebar, header and role check.
+//
+// Used by app/(app)/layout.tsx, so all pages in the (app) folder are wrapped in it.
+
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -7,6 +11,8 @@ import { useAuth } from "@/lib/auth";
 import type { Role } from "@/lib/types";
 import { Loading } from "./ui";
 
+// Sidebar links and the minimum role for each. The same list decides which links a
+// user sees AND whether the current page is allowed (see `forbidden` below).
 const NAV: { href: string; label: string; min: Role }[] = [
   { href: "/dashboard", label: "Dashboard", min: "STAFF" },
   { href: "/products", label: "Products", min: "STAFF" },
@@ -28,16 +34,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, loading, logout, can } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
+  // Mobile menu toggle (the sidebar is always visible on large screens).
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
+    // Not logged in -> go to login, remembering this page in ?next= to come back to.
     if (!loading && !user) router.replace(`/login?next=${encodeURIComponent(pathname)}`);
   }, [loading, user, router, pathname]);
 
+  // Close the mobile menu after navigating.
   useEffect(() => setOpen(false), [pathname]);
 
   if (loading || !user) return <Loading label="Checking your session…" />;
 
+  // Typing a URL directly (e.g. /users as Staff) shows a friendly "no permission"
+  // message. This is only UX: the API would return 403 anyway.
   const items = NAV.filter((n) => can(n.min));
   const current = NAV.find((n) => pathname.startsWith(n.href));
   const forbidden = current && !can(current.min);

@@ -1,5 +1,10 @@
 "use client";
 
+// /login - email + password sign-in.
+//
+// On success AuthProvider stores the tokens and the user; the effect below then sends
+// the user to ?next= (the page they were trying to open) or to the dashboard.
+
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
@@ -18,9 +23,12 @@ function LoginForm() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    // Only follow ?next= values that look like in-app paths (start with "/").
+    // Note: "//other.site" also starts with "/"; a stricter check would reject it too.
     if (user) router.replace(next.startsWith("/") ? next : "/dashboard");
   }, [user, next, router]);
 
+  // preventDefault stops the browser's own form submit (a full page reload).
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -75,6 +83,7 @@ function LoginForm() {
   );
 }
 
+// useSearchParams() must sit inside <Suspense> in the Next.js App Router.
 export default function LoginPage() {
   return (
     <Suspense>

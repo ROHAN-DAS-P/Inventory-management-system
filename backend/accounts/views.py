@@ -1,3 +1,13 @@
+"""Accounts API: auth endpoints, the current user, company settings, users, invites.
+
+Endpoints (all under /api/v1/):
+  POST auth/signup/, auth/login/, auth/refresh/, auth/accept-invite/  public, rate-limited
+  GET  auth/me/                                                       any member
+  GET/PATCH company/                                                  read any, write Admin
+  GET/PATCH users/, GET/POST/DELETE invitations/                      Admin only
+  GET  health/                                                        public liveness check
+"""
+
 import logging
 
 from django.db import transaction
@@ -29,23 +39,29 @@ from .serializers import (
 logger = logging.getLogger(__name__)
 
 
+# Mixin for the public auth endpoints: no token needed, but rate-limited by the
+# "auth" scope (10/min per IP by default) to slow down password guessing.
 class _PublicThrottled:
+    # Skip JWT parsing: an expired token in the header must not break login.
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
     throttle_scope = "auth"
 
+    # Throttle these views even though throttling is not enabled project-wide.
     def get_throttles(self):
         from rest_framework.throttling import ScopedRateThrottle
 
         return [ScopedRateThrottle()]
 
 
+# POST /auth/signup/: create a company + its first Admin and log them in.
 class SignupView(_PublicThrottled, generics.GenericAPIView):
     serializer_class = SignupSerializer
 
     def post(self, request):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        # SignupSerializer.create() makes the company and the admin in one transaction.
         user = serializer.save()
         record(
             company=user.company,
@@ -59,14 +75,17 @@ class SignupView(_PublicThrottled, generics.GenericAPIView):
         )
 
 
+# POST /auth/login/: SimpleJWT's view with our serializer (see LoginSerializer).
 class LoginView(_PublicThrottled, TokenObtainPairView):
     serializer_class = LoginSerializer
 
 
+# POST /auth/refresh/: new token pair; refused for deactivated users.
 class RefreshView(_PublicThrottled, TokenRefreshView):
     serializer_class = RefreshSerializer
 
 
+# POST /auth/accept-invite/: create the invited user and log them in.
 class AcceptInviteView(_PublicThrottled, generics.GenericAPIView):
     serializer_class = AcceptInviteSerializer
 
@@ -75,6 +94,8 @@ class AcceptInviteView(_PublicThrottled, generics.GenericAPIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         with transaction.atomic():
+            # Lock the invite row, then re-check it. If two requests use the same link at the
+            # same time, the second waits here and then sees accepted_at set -> rejected.
             invite = Invitation.objects.select_for_update().get(pk=serializer.invite.pk)
             if not invite.is_valid:
                 raise ValidationError({"token": ["Invitation is invalid or has expired."]})
@@ -86,6 +107,7 @@ class AcceptInviteView(_PublicThrottled, generics.GenericAPIView):
                 company=invite.company,
                 role=invite.role,
             )
+            # Mark the invite used in the same transaction as creating the user.
             invite.accepted_at = timezone.now()
             invite.save(update_fields=["accepted_at"])
             record(
@@ -100,6 +122,7 @@ class AcceptInviteView(_PublicThrottled, generics.GenericAPIView):
         )
 
 
+# GET /auth/me/: who am I? The frontend calls it on load to restore the session.
 class MeView(generics.RetrieveAPIView):
     serializer_class = MeSerializer
 
@@ -107,6 +130,7 @@ class MeView(generics.RetrieveAPIView):
         return self.request.user
 
 
+# GET/PATCH /company/: there is no id in the URL; it is always the caller's company.
 class CompanyView(generics.RetrieveUpdateAPIView):
     """The caller's own company. Admins may change name / negative-stock policy."""
 
@@ -118,6 +142,8 @@ class CompanyView(generics.RetrieveUpdateAPIView):
         return self.request.user.company
 
     def perform_update(self, serializer):
+        # Snapshot before/after so the audit log records exactly which fields changed,
+        # as {field: [old, new]}.
         before = CompanySerializer(serializer.instance).data
         with transaction.atomic():
             company = serializer.save()
@@ -132,6 +158,8 @@ class CompanyView(generics.RetrieveUpdateAPIView):
             )
 
 
+# /users/: list, retrieve and PATCH only (no create: users join via invites,
+# no delete: deactivate instead, so their history stays attributable).
 class UserViewSet(
     TenantScopedMixin,
     mixins.ListModelMixin,
@@ -150,6 +178,7 @@ class UserViewSet(
     ordering_fields = ["email", "date_joined", "role"]
 
     def get_queryset(self):
+        # (User is not a TenantModel, so there is no for_company(); filter by hand.)
         # User has a plain manager, so scope explicitly.
         if getattr(self, "swagger_fake_view", False):
             return User.objects.none()
@@ -161,6 +190,7 @@ class UserViewSet(
         new_role = serializer.validated_data.get("role", user.role)
         new_active = serializer.validated_data.get("is_active", user.is_active)
 
+        # Stop an Admin locking themselves out (and possibly leaving no Admin at all).
         if user == self.request.user and (new_role != Role.ADMIN or not new_active):
             raise ValidationError("You cannot demote or deactivate yourself.")
 
@@ -169,6 +199,7 @@ class UserViewSet(
             after = {"role": updated.role, "is_active": updated.is_active}
             diff = {k: [before[k], after[k]] for k in after if before[k] != after[k]}
             if diff:
+                # Pick a specific audit action name for the kind of change.
                 action = "user.role_changed" if "role" in diff else "user.status_changed"
                 if "role" in diff and "is_active" in diff:
                     action = "user.updated"
@@ -181,6 +212,7 @@ class UserViewSet(
                 )
 
 
+# /invitations/: list, create and delete (revoke) invitations.
 class InvitationViewSet(
     TenantScopedMixin,
     mixins.ListModelMixin,
@@ -196,6 +228,7 @@ class InvitationViewSet(
 
     def perform_create(self, serializer):
         with transaction.atomic():
+            # The server sets company and inviter; the client only sends email and role.
             invite = serializer.save(company=self.get_company(), invited_by=self.request.user)
             record(
                 company=invite.company,
@@ -207,6 +240,7 @@ class InvitationViewSet(
         # No SMTP in the MVP: the link is logged (and returned to the admin in the response).
         logger.info("Invitation for %s: %s", invite.email, invite.accept_url())
 
+    # DELETE = revoke a pending invite; an accepted one is history and stays.
     def perform_destroy(self, instance):
         if instance.accepted_at:
             raise ValidationError("Accepted invitations cannot be revoked.")
@@ -220,6 +254,7 @@ class InvitationViewSet(
         instance.delete()
 
 
+# GET /health/: used by Docker/monitoring to check the API is up. Hidden from Swagger.
 @extend_schema(exclude=True)
 class HealthView(APIView):
     authentication_classes = []
