@@ -47,12 +47,27 @@ PRODUCTS = [
 
 
 class Command(BaseCommand):
+    """Purpose: `python manage.py seed_demo [--reset]`: create realistic demo data.
+
+    Why: Reviewers can log in and try every feature straight away; a second company shows that
+    tenants are isolated.
+
+    How: Creates "Acme Retail" (3 users, warehouses, 12 products, ~60 movements) and "Globex Corp"
+    (1 product). Skips if the demo exists, unless --reset is given.
+    """
+
     help = "Seed a demo tenant with sample data."
 
     def add_arguments(self, parser):
+        """Define the --reset flag."""
         parser.add_argument("--reset", action="store_true", help="Delete and recreate demo data")
 
     def handle(self, *args, reset=False, **opts):
+        """Optionally delete the demo companies, then seed them in one transaction.
+
+        How: Exits early if the demo company exists. random.seed(42) makes the generated barcodes
+        the same on every run. Prints the demo logins at the end.
+        """
         if reset:
             for name in (DEMO_COMPANY, OTHER_COMPANY):
                 company = Company.objects.filter(name=name).first()
@@ -74,6 +89,11 @@ class Command(BaseCommand):
 
     @staticmethod
     def _delete_company(company):
+        """Delete a demo company with all its data (used by --reset).
+
+        Why: Movements and audit rows refuse delete() (and PROTECT blocks cascades), so they are
+        removed with a raw SQL delete first. Acceptable only for throwaway demo data.
+        """
         # Ledger rows are PROTECTed and refuse .delete(); remove them with a raw queryset delete.
         from audit.models import AuditLog
         from inventory.models import StockLevel, StockMovement
@@ -86,6 +106,12 @@ class Command(BaseCommand):
         company.delete()
 
     def _seed_demo(self):
+        """Create the main demo company: users, warehouses, suppliers, catalogue, history.
+
+        How: For each product: two purchases at different costs (so average cost differs from list
+        cost), a transfer to NORTH, a sale (every 4th product is sold below its reorder level), plus
+        some returns and adjustments, so every movement type appears.
+        """
         company = Company.objects.create(name=DEMO_COMPANY)
         users = {}
         for email, role, first, last in USERS:
@@ -136,9 +162,12 @@ class Command(BaseCommand):
                 )
             )
 
-        # Every stock change goes through the real service, so levels, average costs and
-        # audit rows are produced exactly as in production.
         def move(user, mtype, product, qty, **kw):
+            """Record a movement through the real stock service.
+
+            Why: Demo stock levels, average costs and audit entries are produced exactly as in
+            production, rather than written directly.
+            """
             services.record_movement(
                 company=company,
                 user=user,
@@ -208,7 +237,11 @@ class Command(BaseCommand):
                 )
 
     def _seed_other(self):
-        """A second tenant so isolation can be demonstrated in the UI."""
+        """A second tenant so isolation can be demonstrated in the UI.
+
+        How: One company, one Admin, one warehouse and one product with stock. Logging in as
+        admin@globex.test must never show Acme's data (and vice versa).
+        """
         company = Company.objects.create(name=OTHER_COMPANY)
         admin = User.objects.create_user(
             email=OTHER_ADMIN, password=DEMO_PASSWORD, company=company, role=Role.ADMIN

@@ -33,30 +33,39 @@ ZERO = Value(Decimal("0"))
 LINE_VALUE = ExpressionWrapper(F("quantity") * F("avg_cost"), output_field=MONEY)
 
 
-# Format helpers: money to 2 decimals; quantities without trailing zeros ("12").
 def _money(v):
+    """Format a decimal as money with 2 places, as a string ("12.50"); None -> "0.00"."""
     return str(Decimal(v or 0).quantize(Decimal("0.01")))
 
 
 def _qty(v):
+    """Format a quantity without trailing zeros, as a string ("12" not "12.0000")."""
     return str(Decimal(v or 0).normalize()) if v else "0"
 
 
-# Total stock value of the company: SUM(quantity * avg_cost) over all its levels.
 def total_value(company):
+    """Return the company's total stock value: SUM(quantity x avg_cost) over its levels.
+
+    How: One aggregate query; COALESCE gives 0 when there is no stock.
+    """
     agg = StockLevel.objects.for_company(company).aggregate(
         v=Coalesce(Sum(LINE_VALUE), ZERO, output_field=MONEY)
     )
     return agg["v"]
 
 
-# GET /reports/dashboard/: the only report Staff can see (the home page).
 class DashboardView(APIView):
+    """Purpose: GET /reports/dashboard/: headline numbers for the home page.
+
+    Why: The only report Staff can see: active SKUs, total value, low-stock count, warehouse count
+    and the last 10 movements.
+    """
+
     permission_classes = [IsTenantMember]
 
-    # Tell Swagger the response is a JSON object (these views return hand-built dicts).
     @extend_schema(responses=dict)
     def get(self, request):
+        """Build the dashboard response from a few aggregate queries."""
         company = request.user.company
         products = annotate_stock(Product.objects.for_company(company).filter(is_active=True))
         recent = StockMovement.objects.for_company(company).select_related(
@@ -75,14 +84,20 @@ class DashboardView(APIView):
         )
 
 
-# GET /reports/stock-summary/
 class StockSummaryView(APIView):
-    """Per-warehouse totals: distinct products in stock, total units, total value."""
+    """Per-warehouse totals: distinct products in stock, total units, total value.
+
+    Purpose: GET /reports/stock-summary/ (Manager+).
+
+    How: Annotates each warehouse with COUNT of products in stock and SUMs of quantity and quantity
+    x avg_cost, plus the company's grand total.
+    """
 
     permission_classes = [IsManagerOrAbove]
 
     @extend_schema(responses=dict)
     def get(self, request):
+        """Return per-warehouse rows and the grand total value."""
         company = request.user.company
         rows = (
             Warehouse.objects.for_company(company)
@@ -116,12 +131,18 @@ class StockSummaryView(APIView):
         return Response({"results": results, "grand_total_value": _money(total_value(company))})
 
 
-# GET /reports/low-stock/: what needs reordering, most urgent (lowest stock) first.
 class LowStockView(APIView):
+    """Purpose: GET /reports/low-stock/ (Manager+): what needs reordering.
+
+    How: Active products whose total stock <= reorder level, most urgent (lowest stock) first, with
+    the shortfall to reach the reorder level.
+    """
+
     permission_classes = [IsManagerOrAbove]
 
     @extend_schema(responses=dict)
     def get(self, request):
+        """Return low-stock products with their shortfall."""
         qs = (
             annotate_stock(Product.objects.for_company(request.user.company))
             .filter(is_active=True, is_low_stock=True)
@@ -154,7 +175,13 @@ class LowStockView(APIView):
 )
 # GET /reports/movements/: the same filters as /movements/ (reused MovementFilter).
 class MovementHistoryView(generics.ListAPIView):
-    """Movement history with date range + type filters, plus per-type totals."""
+    """Movement history with date range + type filters, plus per-type totals.
+
+    Purpose: GET /reports/movements/ (Manager+).
+
+    How: Reuses MovementFilter, so filters match /movements/; adds totals_by_type for all filtered
+    rows (not just the current page).
+    """
 
     permission_classes = [IsManagerOrAbove]
     serializer_class = StockMovementSerializer
@@ -163,6 +190,10 @@ class MovementHistoryView(generics.ListAPIView):
     ordering_fields = ["created_at", "quantity"]
 
     def get_queryset(self):
+        """Tenant-scoped movements with related rows loaded in the same query.
+
+        How: Returns an empty queryset during schema generation (no real user).
+        """
         if getattr(self, "swagger_fake_view", False):
             return StockMovement.objects.none()
         return StockMovement.objects.for_company(self.request.user.company).select_related(
@@ -170,6 +201,12 @@ class MovementHistoryView(generics.ListAPIView):
         )
 
     def list(self, request, *args, **kwargs):
+        """Return one page of movements plus totals per movement type.
+
+        How: Filters once, then (1) groups by type for count, quantity and value, and (2) paginates.
+        order_by() with no fields clears the default ordering, which would otherwise be added to the
+        GROUP BY and split the totals.
+        """
         # Apply the filters once, then use the result twice: totals and the page.
         qs = self.filter_queryset(self.get_queryset())
         totals = {
@@ -195,9 +232,14 @@ class MovementHistoryView(generics.ListAPIView):
         return response
 
 
-# GET /reports/valuation/?warehouse=<id>
 class ValuationView(APIView):
-    """Inventory valuation at weighted average cost, per product (optionally per warehouse)."""
+    """Inventory valuation at weighted average cost, per product (optionally per warehouse).
+
+    Purpose: GET /reports/valuation/?warehouse=<id> (Manager+).
+
+    How: Groups stock levels by product (combining warehouses), sums quantity and value, and derives
+    each product's company-wide average cost = value / quantity.
+    """
 
     permission_classes = [IsManagerOrAbove]
 
@@ -206,6 +248,7 @@ class ValuationView(APIView):
         responses=dict,
     )
     def get(self, request):
+        """Return value per product and the total; 400 if ?warehouse= is not a number."""
         company = request.user.company
         levels = StockLevel.objects.for_company(company)
         wh = request.query_params.get("warehouse")

@@ -16,16 +16,31 @@ from inventory import services
 from inventory.models import MovementType, Product, Warehouse
 
 
-# autouse: runs before every test without being requested.
 @pytest.fixture(autouse=True)
 def _clear_cache():
+    """Fixture (autouse): empty the cache before every test.
+
+    Why: The login rate limiter keeps its counters in the cache; without clearing it, one test's
+    logins could make a later test fail with 429.
+
+    How: autouse=True runs it for every test without the test asking for it.
+    """
     cache.clear()  # throttle counters live in the cache
     yield
 
 
-# Build a complete company: one user per role, two warehouses and one product.
-# Two of these (tenant_a, tenant_b) are what make the isolation tests possible.
 def make_tenant(name, prefix):
+    """Build a complete company for a test and return its parts in a dict.
+
+    Purpose: The standard test tenant: one user per role, two warehouses (MAIN, SEC) and one product
+    (SKU "<PREFIX>-1", reorder level 5).
+
+    Why: Two of these (tenant_a, tenant_b) make isolation tests possible: everything tenant B does
+    must never touch tenant A.
+
+    How: Creates the rows directly in the database; returns {"company", "users", "wh1", "wh2",
+    "product"}, where users is keyed by role.
+    """
     company = Company.objects.create(name=name)
     users = {
         role: User.objects.create_user(
@@ -51,17 +66,22 @@ def make_tenant(name, prefix):
 @pytest.fixture
 # Requesting `db` gives this fixture database access.
 def tenant_a(db):
+    """Fixture: company "Alpha" (prefix "a"). Asking for `db` gives database access."""
     return make_tenant("Alpha", "a")
 
 
 @pytest.fixture
 def tenant_b(db):
+    """Fixture: company "Beta" (prefix "b"), the "other company" in isolation tests."""
     return make_tenant("Beta", "b")
 
 
-# An API client already logged in as `user`. force_authenticate skips the JWT step,
-# so tests focus on behaviour (auth itself is tested in test_permissions_and_auth.py).
 def client_for(user):
+    """Return an API client already logged in as `user`.
+
+    Why: force_authenticate skips the JWT step, so tests focus on behaviour; auth itself is tested
+    end to end in test_permissions_and_auth.py.
+    """
     client = APIClient()
     client.force_authenticate(user)
     return client
@@ -70,11 +90,18 @@ def client_for(user):
 @pytest.fixture
 # Usage: client = api(tenant_a["users"][Role.STAFF]); client.get("/api/v1/products/")
 def api():
+    """Fixture: gives tests the client_for function.
+
+    Usage: client = api(tenant_a["users"][Role.STAFF]); client.get("/api/v1/products/")
+    """
     return client_for
 
 
-# Put stock into a tenant's warehouse through the real service (a purchase).
 def stock_in(tenant, qty, cost="10", wh="wh1"):
+    """Put `qty` units into a tenant's warehouse as a purchase at `cost`.
+
+    Why: Uses the real stock service, so tests start from realistic levels and costs.
+    """
     return services.record_movement(
         company=tenant["company"],
         user=tenant["users"][Role.ADMIN],

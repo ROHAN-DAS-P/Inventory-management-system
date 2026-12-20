@@ -12,13 +12,26 @@ from core.fields import TenantPrimaryKeyRelatedField
 from .models import Category, Product, StockLevel, StockMovement, Supplier, Warehouse
 
 
-# Gives a clean 400 "already in use" instead of a database IntegrityError (500).
 class TenantUniqueMixin:
-    """Per-tenant uniqueness check (company isn't a serializer field, so DRF can't do it)."""
+    """Per-tenant uniqueness check (company isn't a serializer field, so DRF can't do it).
+
+    Purpose: Reject a duplicate SKU, warehouse code or category name within one company with a clear
+    400 error.
+
+    Why: Without it the database unique constraint would raise IntegrityError (a 500).
+
+    How: Subclasses list tenant_unique_fields; validate() looks for another row in the caller's
+    company with the same value (case-insensitive).
+    """
 
     tenant_unique_fields: tuple[str, ...] = ()
 
     def validate(self, attrs):
+        """Run normal validation, then check each tenant-unique field for duplicates.
+
+        How: Excludes the instance being edited, so saving a product without changing its SKU does
+        not clash with itself.
+        """
         attrs = super().validate(attrs)
         company = self.context["request"].user.company
         model = self.Meta.model
@@ -36,15 +49,27 @@ class TenantUniqueMixin:
 
 
 class CategorySerializer(TenantUniqueMixin, serializers.ModelSerializer):
+    """Purpose: JSON shape of a category; the name must be unique in the company."""
+
     tenant_unique_fields = ("name",)
 
     class Meta:
+        """Model and fields; id and created_at are read-only."""
+
         model = Category
         fields = ["id", "name", "created_at"]
         read_only_fields = ["id", "created_at"]
 
 
 class ProductSerializer(TenantUniqueMixin, serializers.ModelSerializer):
+    """Purpose: JSON shape of a product, including its stock totals.
+
+    Why: The product list shows total quantity and a low-stock flag without extra calls.
+
+    How: total_quantity and is_low_stock are read-only values annotated by ProductViewSet (default
+    None when absent). category only accepts ids from the caller's company.
+    """
+
     tenant_unique_fields = ("sku",)
     category = TenantPrimaryKeyRelatedField(
         queryset=Category.objects.all(), allow_null=True, required=False
@@ -58,6 +83,8 @@ class ProductSerializer(TenantUniqueMixin, serializers.ModelSerializer):
     is_low_stock = serializers.BooleanField(read_only=True, default=None)
 
     class Meta:
+        """Model and fields; id and timestamps are read-only."""
+
         model = Product
         fields = [
             "id",
@@ -78,32 +105,46 @@ class ProductSerializer(TenantUniqueMixin, serializers.ModelSerializer):
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
 
-    # Normalise so " elec-001 " is stored as "ELEC-001".
     def validate_sku(self, value):
+        """Normalise the SKU: trim spaces and upper-case (" elec-001 " -> "ELEC-001")."""
         return value.strip().upper()
 
 
 class WarehouseSerializer(TenantUniqueMixin, serializers.ModelSerializer):
+    """Purpose: JSON shape of a warehouse; the code must be unique in the company."""
+
     tenant_unique_fields = ("code",)
 
     class Meta:
+        """Model and fields; id and created_at are read-only."""
+
         model = Warehouse
         fields = ["id", "name", "code", "address", "is_active", "created_at"]
         read_only_fields = ["id", "created_at"]
 
     def validate_code(self, value):
+        """Normalise the code: trim spaces and upper-case."""
         return value.strip().upper()
 
 
 class SupplierSerializer(serializers.ModelSerializer):
+    """Purpose: JSON shape of a supplier."""
+
     class Meta:
+        """Model and fields; id and created_at are read-only."""
+
         model = Supplier
         fields = ["id", "name", "email", "phone", "address", "created_at"]
         read_only_fields = ["id", "created_at"]
 
 
-# Read-only view of a stock slot, with product and warehouse details flattened in.
 class StockLevelSerializer(serializers.ModelSerializer):
+    """Purpose: Read-only view of one stock slot (product x warehouse).
+
+    How: Flattens product and warehouse details (SKU, name, unit, code) next to quantity, average
+    cost and value, so tables need no extra lookups.
+    """
+
     product_sku = serializers.CharField(source="product.sku", read_only=True)
     product_name = serializers.CharField(source="product.name", read_only=True)
     product_unit = serializers.CharField(source="product.unit", read_only=True)
@@ -115,6 +156,8 @@ class StockLevelSerializer(serializers.ModelSerializer):
     value = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
 
     class Meta:
+        """Model and fields (all read-only through the read-only viewset)."""
+
         model = StockLevel
         fields = [
             "id",
@@ -133,9 +176,16 @@ class StockLevelSerializer(serializers.ModelSerializer):
         ]
 
 
-# Validates the input shape only. The business rules (warehouse rules, stock
-# availability, costs) are in services.record_movement, called by the view.
 class StockMovementSerializer(serializers.ModelSerializer):
+    """Purpose: Validates POST /movements/ input and shapes movement responses.
+
+    Why: It checks only the input's form; the business rules (warehouse rules, available stock,
+    costs) live in services.record_movement, which the view calls.
+
+    How: Every foreign key is a TenantPrimaryKeyRelatedField (ids from other companies are
+    rejected). Read-only *_code / *_name / *_email fields are added for display.
+    """
+
     product = TenantPrimaryKeyRelatedField(queryset=Product.objects.all())
     from_warehouse = TenantPrimaryKeyRelatedField(
         queryset=Warehouse.objects.all(), allow_null=True, required=False
@@ -165,6 +215,8 @@ class StockMovementSerializer(serializers.ModelSerializer):
     total_cost = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
 
     class Meta:
+        """Model and fields; id, created_by and created_at are set by the server."""
+
         model = StockMovement
         fields = [
             "id",
