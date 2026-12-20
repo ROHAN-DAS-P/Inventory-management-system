@@ -1,5 +1,9 @@
 "use client";
 
+// /warehouses/{id} - stock held in one warehouse: quantity, average cost and value
+// per product, searchable (GET /warehouses/{id}/stock/?search=). [id] in the folder
+// name is a dynamic URL segment, read with useParams().
+
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
@@ -15,6 +19,7 @@ export default function WarehouseStockPage() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const q = useDebounced(search);
+  // Two requests: the warehouse itself (for the title) and its paginated stock.
   const wh = useFetch<Warehouse>(`/warehouses/${id}/`);
   const stock = useFetch<Paginated<StockLevel>>(`/warehouses/${id}/stock/`, {
     search: q,

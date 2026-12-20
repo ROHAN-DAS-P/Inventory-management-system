@@ -1,3 +1,5 @@
+"""Routes for the audit app. DefaultRouter creates list and detail URLs."""
+
 from rest_framework.routers import DefaultRouter
 
 from .views import AuditLogViewSet

@@ -1,5 +1,7 @@
 "use client";
 
+// /signup - create a new company and its first Admin in one step (POST /auth/signup/).
+
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -24,8 +26,10 @@ export default function SignupPage() {
     if (user) router.replace("/dashboard");
   }, [user, router]);
 
+  // set("email") returns an onChange handler that updates just that field.
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setForm({ ...form, [k]: e.target.value });
+  // Error for one field from the API's validation details (shown under the input).
   const fieldErr = (k: string) => (error instanceof ApiError ? error.field(k) : undefined);
 
   async function submit(e: React.FormEvent) {

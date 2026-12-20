@@ -1,5 +1,8 @@
 "use client";
 
+// /warehouses - list, create and edit warehouses (writes need Manager+).
+// Each row links to /warehouses/{id} for the stock held there.
+
 import Link from "next/link";
 import { useState } from "react";
 import { Alert, Badge, Button, DataState, Field, Modal, PageHeader, Pagination } from "@/components/ui";
@@ -111,6 +114,7 @@ export default function WarehousesPage() {
   );
 }
 
+// Create / edit form. `warehouse` undefined = create, otherwise edit.
 function WarehouseForm({
   warehouse,
   onClose,

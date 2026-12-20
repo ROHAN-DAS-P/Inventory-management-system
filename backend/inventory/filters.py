@@ -1,3 +1,9 @@
+"""Query-string filters for list endpoints (django-filter).
+
+A FilterSet turns ?name=value parameters into queryset filters. Fields listed in
+Meta.fields get exact-match filters automatically; the others are custom.
+"""
+
 import django_filters
 from django.db.models import F, Q
 
@@ -5,6 +11,7 @@ from .models import MovementType, Product, StockLevel, StockMovement
 
 
 class ProductFilter(django_filters.FilterSet):
+    # ?low_stock=true -> only low-stock products; false -> only healthy ones.
     low_stock = django_filters.BooleanFilter(method="filter_low_stock")
 
     class Meta:
@@ -17,6 +24,7 @@ class ProductFilter(django_filters.FilterSet):
         return queryset.filter(cond) if value else queryset.exclude(cond)
 
 
+# ?product=<id>&warehouse=<id>
 class StockLevelFilter(django_filters.FilterSet):
     class Meta:
         model = StockLevel
@@ -24,11 +32,15 @@ class StockLevelFilter(django_filters.FilterSet):
 
 
 class MovementFilter(django_filters.FilterSet):
+    # ?movement_type=SALE_OUT&movement_type=RETURN -> either type.
     movement_type = django_filters.MultipleChoiceFilter(choices=MovementType.choices)
+    # Exact timestamps (ISO 8601) ...
     date_from = django_filters.IsoDateTimeFilter(field_name="created_at", lookup_expr="gte")
     date_to = django_filters.IsoDateTimeFilter(field_name="created_at", lookup_expr="lte")
+    # ... or whole days (YYYY-MM-DD, inclusive), used by the reports page.
     start_date = django_filters.DateFilter(field_name="created_at", lookup_expr="date__gte")
     end_date = django_filters.DateFilter(field_name="created_at", lookup_expr="date__lte")
+    # ?warehouse=<id> matches movements leaving OR arriving at that warehouse.
     warehouse = django_filters.NumberFilter(method="filter_warehouse")
 
     class Meta:

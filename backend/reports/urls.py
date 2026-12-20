@@ -1,3 +1,5 @@
+"""Routes for reports, mounted at /api/v1/reports/ by config/urls.py."""
+
 from django.urls import path
 
 from . import views

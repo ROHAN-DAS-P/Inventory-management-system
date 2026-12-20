@@ -1,3 +1,6 @@
+// Layout for the (auth) route group: login, signup and accept-invite are shown as a
+// centred card without the sidebar.
+
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-screen items-center justify-center p-4">

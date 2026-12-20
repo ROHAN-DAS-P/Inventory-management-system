@@ -1,3 +1,5 @@
+"""Django admin pages for accounts (at /admin/, for developers only)."""
+
 from django.contrib import admin
 
 from .models import Company, Invitation, User
@@ -13,6 +15,7 @@ class UserAdmin(admin.ModelAdmin):
     list_display = ["email", "company", "role", "is_active"]
     list_filter = ["role", "is_active", "company"]
     search_fields = ["email"]
+    # Never show the password hash in the admin form.
     exclude = ["password"]
 
 

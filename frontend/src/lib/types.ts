@@ -1,3 +1,8 @@
+// TypeScript shapes of the API's JSON responses (mirrors the backend serializers).
+//
+// Decimal fields are typed as string because the API sends them as strings to avoid
+// floating-point rounding.
+
 export type Role = "ADMIN" | "MANAGER" | "STAFF";
 
 export interface Company {
@@ -20,10 +25,12 @@ export interface User {
   last_login: string | null;
 }
 
+// GET /auth/me/: the logged-in user plus their company.
 export interface Me extends User {
   company: Company;
 }
 
+// Envelope of every paginated list endpoint.
 export interface Paginated<T> {
   count: number;
   next: string | null;

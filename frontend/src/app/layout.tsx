@@ -1,3 +1,5 @@
+// Root layout: wraps every page. AuthProvider here makes useAuth() work everywhere.
+
 import type { Metadata } from "next";
 import { AuthProvider } from "@/lib/auth";
 import "./globals.css";

@@ -1,3 +1,10 @@
+"""Serializers for the inventory API: validate request bodies and shape responses.
+
+Every foreign key a client can send (category, product, warehouse, supplier) uses
+TenantPrimaryKeyRelatedField, so ids from another company are rejected.
+Read-only *_code / *_name / *_email fields save the frontend extra lookups.
+"""
+
 from rest_framework import serializers
 
 from core.fields import TenantPrimaryKeyRelatedField
@@ -5,6 +12,7 @@ from core.fields import TenantPrimaryKeyRelatedField
 from .models import Category, Product, StockLevel, StockMovement, Supplier, Warehouse
 
 
+# Gives a clean 400 "already in use" instead of a database IntegrityError (500).
 class TenantUniqueMixin:
     """Per-tenant uniqueness check (company isn't a serializer field, so DRF can't do it)."""
 
@@ -17,7 +25,9 @@ class TenantUniqueMixin:
         for field in self.tenant_unique_fields:
             if field not in attrs:
                 continue
+            # Case-insensitive: "elec-001" clashes with "ELEC-001".
             qs = model.objects.for_company(company).filter(**{f"{field}__iexact": attrs[field]})
+            # On update, do not compare the record with itself.
             if self.instance is not None:
                 qs = qs.exclude(pk=self.instance.pk)
             if qs.exists():
@@ -40,6 +50,8 @@ class ProductSerializer(TenantUniqueMixin, serializers.ModelSerializer):
         queryset=Category.objects.all(), allow_null=True, required=False
     )
     category_name = serializers.CharField(source="category.name", read_only=True, default=None)
+    # Not model fields: ProductViewSet annotates total_quantity and is_low_stock on the
+    # queryset. default=None keeps the serializer usable without the annotation.
     total_quantity = serializers.DecimalField(
         max_digits=18, decimal_places=4, read_only=True, default=None
     )
@@ -66,6 +78,7 @@ class ProductSerializer(TenantUniqueMixin, serializers.ModelSerializer):
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
 
+    # Normalise so " elec-001 " is stored as "ELEC-001".
     def validate_sku(self, value):
         return value.strip().upper()
 
@@ -89,6 +102,7 @@ class SupplierSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
 
+# Read-only view of a stock slot, with product and warehouse details flattened in.
 class StockLevelSerializer(serializers.ModelSerializer):
     product_sku = serializers.CharField(source="product.sku", read_only=True)
     product_name = serializers.CharField(source="product.name", read_only=True)
@@ -119,6 +133,8 @@ class StockLevelSerializer(serializers.ModelSerializer):
         ]
 
 
+# Validates the input shape only. The business rules (warehouse rules, stock
+# availability, costs) are in services.record_movement, called by the view.
 class StockMovementSerializer(serializers.ModelSerializer):
     product = TenantPrimaryKeyRelatedField(queryset=Product.objects.all())
     from_warehouse = TenantPrimaryKeyRelatedField(
@@ -133,6 +149,7 @@ class StockMovementSerializer(serializers.ModelSerializer):
     unit_cost = serializers.DecimalField(
         max_digits=16, decimal_places=4, required=False, allow_null=True
     )
+    # Positive check happens in the service, which returns a clear field error.
     quantity = serializers.DecimalField(max_digits=14, decimal_places=4)
 
     product_sku = serializers.CharField(source="product.sku", read_only=True)
