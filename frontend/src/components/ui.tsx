@@ -1,7 +1,13 @@
 "use client";
 
+// Small shared UI building blocks (buttons, form fields, modal, pagination, states).
+//
+// Keeping them here gives every page the same look and the same loading / empty /
+// error behaviour, styled with Tailwind utility classes.
+
 import { useEffect } from "react";
 
+// Button styles; `disabled:` classes grey the button out while saving.
 type Variant = "primary" | "secondary" | "danger" | "ghost";
 
 const VARIANTS: Record<Variant, string> = {
@@ -12,6 +18,7 @@ const VARIANTS: Record<Variant, string> = {
   ghost: "text-indigo-700 hover:bg-indigo-50 disabled:text-gray-400",
 };
 
+// Button with a built-in spinner while `loading` is true.
 export function Button({
   variant = "primary",
   loading,
@@ -42,6 +49,7 @@ export function Spinner({ small }: { small?: boolean }) {
   );
 }
 
+// Label + input slot + validation error underneath (error from ApiError.field()).
 export function Field({
   label,
   error,
@@ -63,6 +71,7 @@ export function Field({
   );
 }
 
+// Page title, optional subtitle and action buttons on the right.
 export function PageHeader({
   title,
   subtitle,
@@ -83,6 +92,7 @@ export function PageHeader({
   );
 }
 
+// The three non-data states every list can be in: loading, empty, error.
 export function Loading({ label = "Loading…" }: { label?: string }) {
   return (
     <div className="flex items-center justify-center gap-3 py-12 text-gray-500">
@@ -124,6 +134,9 @@ export function Alert({ kind = "error", children }: { kind?: "error" | "success"
 }
 
 /** Wraps a data region: renders loading / error / empty / content. */
+// Chooses what to render for a useFetch() result: error -> ErrorState, first load ->
+// Loading, no rows -> Empty, otherwise children(data). While refetching it keeps the
+// old data visible but faded, so the table does not jump.
 export function DataState<T>({
   loading,
   error,
@@ -150,6 +163,7 @@ export function DataState<T>({
   return <div className={loading ? "opacity-60 transition" : ""}>{children(data)}</div>;
 }
 
+// Small coloured pill (movement types, roles, statuses).
 export function Badge({ className = "", children }: { className?: string; children: React.ReactNode }) {
   return (
     <span
@@ -160,6 +174,7 @@ export function Badge({ className = "", children }: { className?: string; childr
   );
 }
 
+// Dialog used for every create/edit form. Closes on Escape or on a click outside.
 export function Modal({
   title,
   open,
@@ -174,6 +189,7 @@ export function Modal({
   wide?: boolean;
 }) {
   useEffect(() => {
+    // Listen for Escape only while open; the cleanup removes the listener.
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -204,6 +220,7 @@ export function Modal({
   );
 }
 
+// "1–20 of 57" plus Previous / Next, driven by the API's `count`.
 export function Pagination({
   page,
   count,
@@ -239,6 +256,7 @@ export function Pagination({
   );
 }
 
+// Headline number tile on the dashboard.
 export function StatCard({
   label,
   value,

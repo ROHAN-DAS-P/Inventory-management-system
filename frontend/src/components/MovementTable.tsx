@@ -1,3 +1,6 @@
+// Table of stock movements, shared by the dashboard, movements page and reports.
+// `compact` hides the cost and reference columns (dashboard widget).
+
 import { fmtDate, fmtMoney, fmtQty, MOVEMENT_COLORS, MOVEMENT_LABELS } from "@/lib/format";
 import type { Movement } from "@/lib/types";
 import { Badge } from "./ui";

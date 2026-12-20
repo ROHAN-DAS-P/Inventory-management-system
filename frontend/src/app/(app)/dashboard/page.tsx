@@ -1,5 +1,8 @@
 "use client";
 
+// /dashboard - headline numbers and recent movements (GET /reports/dashboard/).
+// Visible to every role; the low-stock card links to the report only for Manager+.
+
 import Link from "next/link";
 import { MovementTable } from "@/components/MovementTable";
 import { DataState, PageHeader, StatCard } from "@/components/ui";

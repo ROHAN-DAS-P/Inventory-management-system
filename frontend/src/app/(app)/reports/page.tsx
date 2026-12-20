@@ -1,5 +1,8 @@
 "use client";
 
+// /reports - Manager+ only. Four tabs, each its own component and API call:
+// Low stock, Valuation, Stock summary (per warehouse) and Movement history.
+
 import { useState } from "react";
 import { MovementTable } from "@/components/MovementTable";
 import { Badge, DataState, PageHeader, Pagination, StatCard } from "@/components/ui";
@@ -53,6 +56,7 @@ interface LowRow {
   shortfall: string;
 }
 
+// GET /reports/low-stock/: products at or below their reorder level.
 function LowStock() {
   const { data, error, loading, reload } = useFetch<{ count: number; results: LowRow[] }>("/reports/low-stock/");
   return (
@@ -113,6 +117,8 @@ interface ValuationRow {
   value: string;
 }
 
+// GET /reports/valuation/: stock value at weighted average cost, optionally for
+// one warehouse.
 function Valuation() {
   const [warehouse, setWarehouse] = useState("");
   const warehouses = useFetch<Paginated<Warehouse>>("/warehouses/", { page_size: 200 });
@@ -196,6 +202,7 @@ interface SummaryRow {
   total_value: string;
 }
 
+// GET /reports/stock-summary/: products, units and value per warehouse.
 function StockSummary() {
   const { data, error, loading, reload } = useFetch<{ results: SummaryRow[]; grand_total_value: string }>(
     "/reports/stock-summary/",
@@ -252,6 +259,8 @@ function StockSummary() {
 
 const TYPES: MovementType[] = ["PURCHASE_IN", "SALE_OUT", "TRANSFER", "ADJUSTMENT", "RETURN"];
 
+// GET /reports/movements/: date range + type filters, with totals per type for the
+// whole range (not just the visible page). Defaults to the last 30 days.
 function History() {
   const today = new Date().toISOString().slice(0, 10);
   const monthAgo = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
@@ -263,6 +272,7 @@ function History() {
     Paginated<Movement> & { totals_by_type: Record<string, { count: number; quantity: string; value: string }> }
   >("/reports/movements/", { start_date: start, end_date: end, movement_type: types, page, page_size: 25 });
 
+  // Type filter chips: click to add or remove a type (none selected = all types).
   const toggle = (t: MovementType) => {
     setTypes((cur) => (cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t]));
     setPage(1);

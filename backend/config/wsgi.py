@@ -1,3 +1,5 @@
+"""WSGI entry point: gunicorn loads ``config.wsgi:application`` in Docker."""
+
 import os
 
 from django.core.wsgi import get_wsgi_application

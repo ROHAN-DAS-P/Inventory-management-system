@@ -1,5 +1,10 @@
 "use client";
 
+// /users - Admin only: team members and invitations.
+//
+// Admins change roles, deactivate users and invite new ones. There is no email
+// sending in the MVP: the invite link is shown in the UI to copy and send.
+
 import { useState } from "react";
 import { Alert, Badge, Button, DataState, Field, Modal, PageHeader } from "@/components/ui";
 import { api, ApiError, errorMessage } from "@/lib/api";
@@ -18,6 +23,7 @@ export default function UsersPage() {
   const [error, setError] = useState<string | null>(null);
   const [newLink, setNewLink] = useState<string | null>(null);
 
+  // PATCH a role or active flag; reload the list on success.
   async function update(u: User, body: Partial<Pick<User, "role" | "is_active">>) {
     setError(null);
     try {
@@ -28,6 +34,7 @@ export default function UsersPage() {
     }
   }
 
+  // Revoke = DELETE a pending invitation, so its link stops working.
   async function revoke(i: Invitation) {
     setError(null);
     try {
@@ -204,6 +211,7 @@ export default function UsersPage() {
   );
 }
 
+// Invite form: email + role. The response contains the accept link.
 function InviteForm({ onClose, onSaved }: { onClose: () => void; onSaved: (i: Invitation) => void }) {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("STAFF");

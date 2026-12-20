@@ -1,3 +1,9 @@
+"""Django admin pages for inventory (developers only).
+
+The ledger and stock levels are read-only here too: changing them by hand would
+bypass services.record_movement and break the ledger <-> stock level link.
+"""
+
 from django.contrib import admin
 
 from .models import Category, Product, StockLevel, StockMovement, Supplier, Warehouse

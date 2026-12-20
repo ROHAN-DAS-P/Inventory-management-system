@@ -1,4 +1,15 @@
-"""Read-only aggregate reports. All queries start from tenant-scoped querysets."""
+"""Read-only aggregate reports. All queries start from tenant-scoped querysets.
+
+Endpoints (under /api/v1/reports/):
+  dashboard/      any member  headline numbers + last 10 movements
+  stock-summary/  Manager+    per-warehouse product count, units and value
+  low-stock/      Manager+    products at or below their reorder level
+  movements/      Manager+    filtered, paginated history + totals per type
+  valuation/      Manager+    value per product at weighted average cost
+
+Sums are calculated by the database (SUM/COUNT with GROUP BY), not in Python loops.
+Money and quantities are returned as strings so JavaScript never rounds them.
+"""
 
 from decimal import Decimal
 
@@ -18,9 +29,11 @@ from inventory.views import annotate_stock
 MONEY = DecimalField(max_digits=20, decimal_places=2)
 QTY = DecimalField(max_digits=18, decimal_places=4)
 ZERO = Value(Decimal("0"))
+# Value of one StockLevel row in SQL: quantity * avg_cost.
 LINE_VALUE = ExpressionWrapper(F("quantity") * F("avg_cost"), output_field=MONEY)
 
 
+# Format helpers: money to 2 decimals; quantities without trailing zeros ("12").
 def _money(v):
     return str(Decimal(v or 0).quantize(Decimal("0.01")))
 
@@ -29,6 +42,7 @@ def _qty(v):
     return str(Decimal(v or 0).normalize()) if v else "0"
 
 
+# Total stock value of the company: SUM(quantity * avg_cost) over all its levels.
 def total_value(company):
     agg = StockLevel.objects.for_company(company).aggregate(
         v=Coalesce(Sum(LINE_VALUE), ZERO, output_field=MONEY)
@@ -36,9 +50,11 @@ def total_value(company):
     return agg["v"]
 
 
+# GET /reports/dashboard/: the only report Staff can see (the home page).
 class DashboardView(APIView):
     permission_classes = [IsTenantMember]
 
+    # Tell Swagger the response is a JSON object (these views return hand-built dicts).
     @extend_schema(responses=dict)
     def get(self, request):
         company = request.user.company
@@ -59,6 +75,7 @@ class DashboardView(APIView):
         )
 
 
+# GET /reports/stock-summary/
 class StockSummaryView(APIView):
     """Per-warehouse totals: distinct products in stock, total units, total value."""
 
@@ -70,6 +87,7 @@ class StockSummaryView(APIView):
         rows = (
             Warehouse.objects.for_company(company)
             .annotate(
+                # Only count products actually in stock (quantity > 0).
                 product_count=Count("stock_levels", filter=Q(stock_levels__quantity__gt=0)),
                 total_quantity=Coalesce(Sum("stock_levels__quantity"), ZERO, output_field=QTY),
                 total_value=Coalesce(
@@ -98,6 +116,7 @@ class StockSummaryView(APIView):
         return Response({"results": results, "grand_total_value": _money(total_value(company))})
 
 
+# GET /reports/low-stock/: what needs reordering, most urgent (lowest stock) first.
 class LowStockView(APIView):
     permission_classes = [IsManagerOrAbove]
 
@@ -118,6 +137,7 @@ class LowStockView(APIView):
                 "unit": p.unit,
                 "total_quantity": _qty(p.total_quantity),
                 "reorder_level": _qty(p.reorder_level),
+                # How many units are needed to get back to the reorder level.
                 "shortfall": _qty(max(p.reorder_level - p.total_quantity, Decimal("0"))),
             }
             for p in qs
@@ -132,6 +152,7 @@ class LowStockView(APIView):
         OpenApiParameter("movement_type", str, many=True),
     ]
 )
+# GET /reports/movements/: the same filters as /movements/ (reused MovementFilter).
 class MovementHistoryView(generics.ListAPIView):
     """Movement history with date range + type filters, plus per-type totals."""
 
@@ -149,6 +170,7 @@ class MovementHistoryView(generics.ListAPIView):
         )
 
     def list(self, request, *args, **kwargs):
+        # Apply the filters once, then use the result twice: totals and the page.
         qs = self.filter_queryset(self.get_queryset())
         totals = {
             row["movement_type"]: {
@@ -156,6 +178,8 @@ class MovementHistoryView(generics.ListAPIView):
                 "quantity": _qty(row["q"]),
                 "value": _money(row["v"]),
             }
+            # order_by() with no fields clears the default ordering, which would otherwise be
+            # added to the GROUP BY and split the totals.
             for row in qs.order_by()
             .values("movement_type")
             .annotate(
@@ -166,10 +190,12 @@ class MovementHistoryView(generics.ListAPIView):
         }
         page = self.paginate_queryset(qs)
         response = self.get_paginated_response(self.get_serializer(page, many=True).data)
+        # Add totals for ALL filtered rows (not just this page) to the paginated response.
         response.data["totals_by_type"] = totals
         return response
 
 
+# GET /reports/valuation/?warehouse=<id>
 class ValuationView(APIView):
     """Inventory valuation at weighted average cost, per product (optionally per warehouse)."""
 
@@ -184,6 +210,7 @@ class ValuationView(APIView):
         levels = StockLevel.objects.for_company(company)
         wh = request.query_params.get("warehouse")
         if wh:
+            # Reject a non-numeric id with the standard error envelope.
             if not wh.isdigit():
                 return Response(
                     {
@@ -197,6 +224,7 @@ class ValuationView(APIView):
                 )
             levels = levels.filter(warehouse_id=int(wh))
         rows = (
+            # values(...) + annotate = GROUP BY product: combine a product's warehouses.
             levels.values("product_id", "product__sku", "product__name", "product__unit")
             .annotate(
                 total_qty=Coalesce(Sum("quantity"), ZERO, output_field=QTY),
@@ -215,6 +243,7 @@ class ValuationView(APIView):
                     "name": r["product__name"],
                     "unit": r["product__unit"],
                     "quantity": _qty(qty),
+                    # Company-wide average for the product = total value / total quantity.
                     "avg_cost": str((value / qty).quantize(Decimal("0.0001"))) if qty else "0",
                     "value": _money(value),
                 }

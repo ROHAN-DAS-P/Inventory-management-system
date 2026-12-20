@@ -1,3 +1,7 @@
+"""Routes for accounts. Auth endpoints are explicit paths; users and invitations
+use a router, which generates list (/users/) and detail (/users/{id}/) URLs.
+"""
+
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 

@@ -1,5 +1,8 @@
 "use client";
 
+// /accept-invite?token=... - the link an Admin sends. The new user picks a name and
+// password; company and role come from the invitation on the server.
+
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { Alert, Button, Field } from "@/components/ui";
@@ -9,6 +12,7 @@ import { useAuth } from "@/lib/auth";
 function AcceptInviteForm() {
   const { acceptInvite, user } = useAuth();
   const router = useRouter();
+  // The single-use invite token from the link.
   const token = useSearchParams().get("token") || "";
   const [form, setForm] = useState({ first_name: "", last_name: "", password: "" });
   const [error, setError] = useState<ApiError | string | null>(null);

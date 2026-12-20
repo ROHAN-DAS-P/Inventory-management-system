@@ -1,5 +1,7 @@
 "use client";
 
+// /settings - Admin only: company name, the negative-stock policy and the audit log.
+
 import { useState } from "react";
 import { Alert, Button, DataState, Field, PageHeader, Pagination } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
@@ -15,8 +17,11 @@ export default function SettingsPage() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [page, setPage] = useState(1);
+  // Audit log, newest first, 20 per page.
   const logs = useFetch<Paginated<AuditLog>>("/audit-logs/", { page, page_size: 20 });
 
+  // PATCH /company/ then reload the session so the sidebar and other pages see the
+  // new company name and policy.
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
